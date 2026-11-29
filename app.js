@@ -15,6 +15,12 @@ function guardar(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } cat
 function borrar(k) { try { localStorage.removeItem(k); } catch (e) { /* nada */ } }
 let SES = leer('nv-sesion');
 
+/* Tamaño de la letra (v25): Normal, Grande o Muy grande. Se guarda en cada móvil (menú › Tamaño de la letra). */
+const LETRAS = [['normal', 'Normal', 1], ['grande', 'Grande', 1.15], ['muygrande', 'Muy grande', 1.3]];
+function letraActual() { const v = leer('nv-letra'); return LETRAS.some(x => x[0] === v) ? v : 'normal'; }
+function aplicarLetra() { const v = letraActual(); if (v === 'normal') delete document.documentElement.dataset.letra; else document.documentElement.dataset.letra = v; }
+aplicarLetra();
+
 /* Copia de la sesión en IndexedDB: en iPhone (app en pantalla de inicio) localStorage a veces se pierde al cerrar la app. */
 function idb(modo, fn) {
   return new Promise(ok => {
@@ -282,7 +288,7 @@ function renderAvisos() {
   $('#avisos').innerHTML = h.join('');
 }
 
-/* El día que entra esta reserva sale otra del mismo apartamento: la limpieza tiene que caber entre medias */
+/* El día que entra esta reserva sale otra del mismo apartamento */
 function diaDeCambio(r) { return !esCierre(r) && D.reservas.some(x => x !== r && x.apt === r.apt && x.salida === r.entrada && !esCierre(x)); }
 
 function tarjeta(r) {
@@ -297,7 +303,9 @@ function tarjeta(r) {
   else if (r.entrada < hoy && r.salida > hoy) tag = 'Sale ' + fDia(r.salida);
   else { const n = noches(hoy, r.entrada); if (n <= 30) tag = 'En ' + n + ' días'; }
   const datos = [];
-  if (r.nombre) datos.push(esc(r.nombre));
+  if (r.nombre) datos.push(esc(r.nombre) + (r.pais ? ' <span class="n">(' + esc(r.pais) + ')</span>' : ''));
+  else if (r.pais) datos.push(esc(r.pais));
+  if (r.personas) datos.push('👥 ' + esc(r.personas));
   if (r.tel4) datos.push('📞 …' + esc(r.tel4));
   if (r.numPlat && !esCierre(r)) datos.push('nº ' + esc(r.numPlat));
   return '<button class="card ' + clase(r) + (enChoque(r.id) ? ' choque' : '') + '" data-id="' + esc(r.id) + '">' +
@@ -309,6 +317,7 @@ function tarjeta(r) {
     (r.notas ? '<div class="nota">📝 ' + esc(r.notas) + '</div>' : '') +
     (diaDeCambio(r) && r.entrada >= hoy ? '<div class="quien" style="font-size:13px">🔄 Día de cambio: ese día sale otro huésped</div>' : '') +
     (r.partePend ? '<div class="quien" style="font-size:13px;color:var(--warn);font-weight:700">📋 Parte de viajeros pendiente</div>' : '') +
+    (faltaImporte(r) ? '<div class="quien falta-imp" style="font-size:13px;color:var(--warn);font-weight:700">💶 Falta apuntar lo que paga</div>' : '') +
     (r.cancelCorreo ? '<div class="quien vacio" style="font-size:13px;color:var(--bad)">Cancelada (aviso del ' + esc(fDia(r.cancelCorreo)) + '). Si no hay nadie, abre las fechas.</div>'
       : r.marca === 'cerrado' ? '<div class="quien vacio" style="font-size:13px">Fechas cerradas a mano (no es reserva)</div>'
       : r.aclarar === 'ambiguo' && !r.marca ? '<div class="quien vacio" style="font-size:13px">¿Reserva o cerrado? Tócala para aclararlo</div>'
@@ -322,7 +331,7 @@ function tarjeta(r) {
 function sinAcentos(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
 function coincide(r, q) {
   const t = sinAcentos(q).trim(), dig = q.replace(/\D/g, '');
-  if (sinAcentos([r.nombre, r.numPlat, r.codigo, r.notas, r.factura].join(' ')).indexOf(t) >= 0) return true;
+  if (sinAcentos([r.nombre, r.pais, r.numPlat, r.codigo, r.notas, r.factura].join(' ')).indexOf(t) >= 0) return true;
   return dig.length >= 4 && [r.tel, r.numPlat, r.codigo, r.tel4].some(x => String(x || '').replace(/\D/g, '').indexOf(dig) >= 0);
 }
 function renderBusqueda() {
@@ -334,16 +343,10 @@ function renderBusqueda() {
   ajustarNombres();
 }
 
-/* Lo que hay que hacer hoy: limpiar lo que queda libre, recibir a los que llegan y su parte de viajeros */
+/* Lo que hay que hacer hoy: recibir a los que llegan y su parte de viajeros (la limpieza no se apunta aquí desde v25) */
 function tareasDeHoy(rs) {
   const hoy = D.hoy, t = [];
   const reales = rs.filter(r => !esCierre(r) && !sinAclarar(r));
-  reales.forEach(r => {
-    if (r.salida !== hoy) return;
-    const entra = reales.find(x => x !== r && x.apt === r.apt && x.entrada === hoy && !x.dudoso);
-    t.push({ r, k: 'limpio', hecho: !!r.limpio, txt: '🧹 Limpiar ' + r.apt,
-      sub: (r.nombre ? 'Sale ' + r.nombre : 'Salen los huéspedes') + (entra ? ' · hoy entra ' + (entra.nombre || 'otro huésped') : '') });
-  });
   reales.forEach(r => {
     if (r.entrada !== hoy || r.dudoso) return;
     t.push({ r, k: 'recibido', hecho: !!r.recibido, txt: '🔑 Recibir a ' + (r.nombre || 'los huéspedes'), sub: r.apt });
@@ -371,21 +374,77 @@ async function marcarTarea(b) {
   } catch (e) { toast(msgError(e)); render(); }
 }
 
+/* ---------- Próximas (v25): una frase con lo de hoy, «Más adelante» por meses y las fechas cerradas a mano al final ---------- */
+// Fechas cerradas a mano (y bloqueos de Airbnb/Vrbo): no son reservas, así que van juntas y plegadas al final.
+// Las canceladas por correo y las que chocan con otra se quedan a la vista, porque hay que hacer algo.
+function cerradoAMano(r) { return (r.marca === 'cerrado' || r.tipo === 'Bloqueo') && !r.cancelCorreo && !enChoque(r.id); }
+// Grupos plegables: lo que se abre o se cierra a mano se recuerda mientras la app está abierta
+const PLIEGUE = {};
+document.addEventListener('toggle', e => { const d = e.target; if (d && d.dataset && d.dataset.pliegue) PLIEGUE[d.dataset.pliegue] = d.open; }, true);
+function pliegue(clave, titulo, sub, abierto, cuerpo, cls) {
+  const ab = Object.prototype.hasOwnProperty.call(PLIEGUE, clave) ? PLIEGUE[clave] : abierto;
+  return '<details class="pliegue' + (cls ? ' ' + cls : '') + '" data-pliegue="' + esc(clave) + '"' + (ab ? ' open' : '') + '>' +
+    '<summary><span class="pl-t">' + titulo + (sub ? '<small>' + sub + '</small>' : '') + '</span><span class="pl-v" aria-hidden="true"></span></summary>' + cuerpo + '</details>';
+}
+function nombreMes(m) { const p = m.split('-').map(Number), t = MES_L[p[1] - 1]; return t.charAt(0).toUpperCase() + t.slice(1) + (String(p[0]) !== D.hoy.slice(0, 4) ? ' ' + p[0] : ''); }
+function cuentaReservas(rs) {
+  let t = rs.length + (rs.length === 1 ? ' reserva' : ' reservas');
+  if (filtro === 'todos' && D.apartamentos.length > 1) {
+    const por = D.apartamentos.map(a => [nombreCorto(a), rs.filter(r => r.apt === a).length]).filter(x => x[1]);
+    t += ' · ' + (por.length === 1 ? por[0][0] : por.map(x => x[0] + ' ' + x[1]).join(' · '));
+  }
+  return t;
+}
+
+// La frase de arriba: quién sale, quién entra, quién está y cuándo es la próxima llegada
+const ART = { 'Vistas a la Catedral': ['la Catedral', 'de la Catedral', 'en la Catedral'], 'Patio Toledano': ['el Patio', 'del Patio', 'en el Patio'] };
+function aptTxt(apt, k) { const a = ART[apt]; return a ? a[k] : ['', 'de ', 'en '][k] + apt; }
+function cuandoTxt(ymd) {   // «mañana», «el viernes» (esta semana) o «el viernes 5 de diciembre»
+  const n = noches(D.hoy, ymd), p = ymd.split('-').map(Number);
+  if (n === 1) return 'mañana';
+  if (n > 1 && n < 7) return 'el ' + DSEM_L[dow(ymd)];
+  return 'el ' + DSEM_L[dow(ymd)] + ' ' + p[2] + ' de ' + MES_L[p[1] - 1];
+}
+function listaY(l) { return l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' y ' + l[l.length - 1]; }
+function resumenHoy(rs) {
+  const hoy = D.hoy, ok = rs.filter(r => !esCierre(r) && !sinAclarar(r));
+  const salen = ok.filter(r => r.salida === hoy), entran = ok.filter(r => r.entrada === hoy && !r.dudoso);
+  const quedan = ok.filter(r => r.entrada <= hoy && r.salida > hoy && entran.indexOf(r) < 0);
+  const L = [];
+  if (!salen.length && !entran.length) L.push('☀️ Hoy no entra ni sale nadie.');
+  else {
+    L.push(salen.length ? '🧳 Hoy ' + (salen.length > 1 || !salen[0].nombre ? 'salen ' : 'sale ') + listaY(salen.map(r => (r.nombre ? esc(r.nombre) : 'los huéspedes') + ' ' + aptTxt(r.apt, 1))) + '.' : '🧳 Hoy no sale nadie.');
+    L.push(entran.length ? '🔑 Hoy ' + (entran.length > 1 || !entran[0].nombre ? 'entran ' : 'entra ') + listaY(entran.map(r => (r.nombre ? esc(r.nombre) : 'huéspedes') + ' ' + aptTxt(r.apt, 2))) + '.' : '🔑 Hoy no entra nadie.');
+  }
+  quedan.forEach(r => L.push('🛏️ ' + (r.nombre ? 'Está ' + esc(r.nombre) + ' ' + aptTxt(r.apt, 2) : 'Hay huéspedes ' + aptTxt(r.apt, 2)) + ' hasta ' + cuandoTxt(r.salida) + '.'));
+  const prox = ok.filter(r => r.entrada > hoy)[0];
+  L.push(prox ? '📅 Próxima llegada: ' + cuandoTxt(prox.entrada) + ', ' + esc(nombreCorto(prox.apt)) + ' (' + esc(canal(prox)) + ').' : '📅 No hay más llegadas apuntadas.');
+  const faltan = ok.filter(faltaImporte).length;
+  if (faltan) L.push('💶 Falta apuntar lo que ' + (faltan === 1 ? 'paga un huésped' : 'pagan ' + faltan + ' huéspedes') + ' (para la factura).');
+  return '<div class="resumen" id="resumen">' + L.map(x => '<p>' + x + '</p>').join('') + '</div>';
+}
+
 function renderProximas() {
   if (busqueda.trim().length >= 2) { renderBusqueda(); return; }
   const hoy = D.hoy, man = sumar(hoy, 1), sem = sumar(hoy, 7);
-  const rs = D.reservas.filter(r => r.salida >= hoy && (filtro === 'todos' || r.apt === filtro))
+  const todas = D.reservas.filter(r => r.salida >= hoy && (filtro === 'todos' || r.apt === filtro))
     .sort((a, b) => (a.entrada + a.apt).localeCompare(b.entrada + b.apt));
+  const cierres = todas.filter(cerradoAMano), rs = todas.filter(r => !cerradoAMano(r));
   const grupos = [
     ['Hoy', rs.filter(r => (r.entrada === hoy && !r.dudoso) || r.salida === hoy)],
     ['Ahora alojados', rs.filter(r => (r.entrada < hoy || (r.dudoso && r.entrada === hoy)) && r.salida > hoy)],
     ['Mañana', rs.filter(r => r.entrada === man)],
     ['Próximos 7 días', rs.filter(r => r.entrada > man && r.entrada <= sem)],
-    ['Más adelante', rs.filter(r => r.entrada > sem)],
   ];
-  let h = bloqueTareas(rs);
+  let h = rs.length ? resumenHoy(rs) + bloqueTareas(rs) : '<div class="vacio-lista"><b>No hay reservas próximas</b>Cuando entre una en Booking, Airbnb o Vrbo aparecerá aquí.</div>';
   grupos.forEach(g => { if (g[1].length) h += '<div class="grupo">' + g[0] + '</div>' + g[1].map(tarjeta).join(''); });
-  $('#vista').innerHTML = h || '<div class="vacio-lista"><b>No hay reservas próximas</b>Cuando entre una en Booking, Airbnb o Vrbo aparecerá aquí.</div>';
+  // Más adelante, por meses: abiertos los de los próximos 30 días; los demás, plegados (se abren con un toque)
+  const meses = [], hasta = sumar(hoy, 30).slice(0, 7);
+  rs.filter(r => r.entrada > sem).forEach(r => { const m = r.entrada.slice(0, 7); let g = meses[meses.length - 1]; if (!g || g.m !== m) meses.push(g = { m, rs: [] }); g.rs.push(r); });
+  if (meses.length) h += '<div class="grupo">Más adelante</div>' + meses.map((g, i) => pliegue('mes:' + g.m, esc(nombreMes(g.m)), esc(cuentaReservas(g.rs)), i === 0 || g.m <= hasta, g.rs.map(tarjeta).join(''))).join('');
+  if (cierres.length) h += '<div class="grupo">No son reservas</div>' + pliegue('cierres', '🔒 ' + cierres.length + (cierres.length === 1 ? ' fecha cerrada a mano' : ' fechas cerradas a mano'),
+    'Cerradas por vosotros: no hay que hacer nada', false, cierres.map(tarjeta).join(''), 'pl-cierres');
+  $('#vista').innerHTML = h;
   ajustarNombres();
 }
 
@@ -496,13 +555,27 @@ function abrirReserva(id) {
       : r.marca === 'externa' ? '<div class="dato"><span>Qué es</span><b>Reserva externa (no es de Booking)</b></div>'
       : r.marca === 'smartbox' ? '<div class="dato"><span>Qué es</span><b>Reserva de Smartbox (cerrada en Booking)</b></div>'
       : '<div class="dato"><span>Plataforma</span><b>' + esc(r.plat) + '</b></div>') +
-    (r.nombre ? '<div class="dato"><span>Huésped</span><b>' + esc(r.nombre) + '</b></div>' : '') +
+    (r.nombre || r.pais || r.personas ? '<div class="dato"><span>Huésped</span><b>' + [r.nombre ? esc(r.nombre) : '', r.pais ? esc(r.pais) : '', r.personas ? esc(personasTxt(r.personas)) : ''].filter(String).join(' · ') + '</b></div>' : '') +
     (r.tel ? '<div class="dato"><span>Teléfono</span><b>' + esc(r.tel) + '</b></div>'
       : r.tel4 ? '<div class="dato"><span>Teléfono</span><b>acaba en ' + esc(r.tel4) + '</b></div>' : '') +
     (r.codigo ? '<div class="dato"><span>Código</span><b>' + esc(r.codigo) + '</b></div>' : '') +
     (r.numPlat && r.numPlat !== r.codigo ? '<div class="dato"><span>Nº de reserva</span><b>' + esc(r.numPlat) + (r.numPor ? ' <small style="font-weight:400;color:var(--muted)">(escrito a mano)</small>' : '') + '</b></div>' : '') +
     (r.factura ? '<div class="dato"><span>Factura</span><b>' + esc(r.factura) + (r.facturaEnv ? ' · enviada' : ' · sin enviar') + '</b></div>' : '') +
     '</div>';
+  // Datos del huésped (v25): Booking no manda el nombre; se copian de su app. Salen en la tarjeta, la bienvenida y la factura.
+  if (!esCierre(r)) {
+    let ops = '<option value="">—</option>';
+    for (let i = 1; i <= 12; i++) ops += '<option value="' + i + '"' + (String(r.personas) === String(i) ? ' selected' : '') + '>' + personasTxt(i) + '</option>';
+    h += '<div class="enlaces"><button class="btn" id="h-editar">' + (r.nombre ? '✏️ Cambiar los datos del huésped' : '👤 Añadir el nombre del huésped') + '</button></div>' +
+      '<div id="h-form" hidden><label class="campo">Nombre y apellidos<input id="h-nom" autocomplete="off" maxlength="80" value="' + esc(r.nombre || '') + '"' + (r.factura ? ' disabled' : '') + '></label>' +
+      (r.factura ? '<div class="hint">Ya tiene factura: el nombre ya no se cambia aquí.</div>' : '') +
+      '<label class="campo">País<input id="h-pais" list="h-paises" autocomplete="off" maxlength="40" placeholder="Ej.: Francia" value="' + esc(r.pais || '') + '"></label>' +
+      '<datalist id="h-paises">' + PAISES.map(x => '<option value="' + esc(x[0]) + '">').join('') + '</datalist>' +
+      '<label class="campo">Cuántas personas<select id="h-pers">' + ops + '</select></label>' +
+      '<div class="hint">' + (r.plat === 'Booking' && r.marca !== 'externa' && r.marca !== 'smartbox' ? 'Booking no manda el nombre: está en la app de Booking' + (r.numPlat ? ' (reserva nº ' + esc(r.numPlat) + ')' : '') + '. ' : '') +
+      'Sale en la tarjeta, en el mensaje de bienvenida (en su idioma) y en la factura.</div>' +
+      '<div class="enlaces"><button class="btn" id="h-guardar">Guardar datos</button></div><div class="msg" id="h-msg"></div></div>';
+  }
   // Llamar o escribir al huésped (el teléfono viene del correo o se escribe aquí)
   if (!esCierre(r)) {
     h += r.tel
@@ -520,7 +593,7 @@ function abrirReserva(id) {
       '<div class="enlaces"><button class="btn" id="nb-guardar">Guardar nº</button></div><div class="msg" id="nb-msg"></div></div>';
   }
   if (!esCierre(r) && !r.dudoso && r.entrada >= D.hoy) h += '<div class="enlaces"><button class="btn" id="b-abrir">👋 Mensaje de bienvenida</button></div>';
-  if (diaDeCambio(r)) h += '<div class="hint">🔄 <b>Día de cambio:</b> el día que entra sale otro huésped de este apartamento. La limpieza tiene que caber entre la salida y la entrada.</div>';
+  if (diaDeCambio(r)) h += '<div class="hint">🔄 <b>Día de cambio:</b> el día que entra sale otro huésped de este apartamento.</div>';
   // Parte de viajeros (SES.Hospedajes): la app solo recuerda que está pendiente
   if (r.llevaParte) {
     const quienP = r.partePor ? (r.partePor === SES.email ? 'ti' : r.partePor) : '';
@@ -530,6 +603,17 @@ function abrirReserva(id) {
         : '<div class="hint" style="margin-top:0">' + (r.entrada > D.hoy ? 'Se hace en SES.Hospedajes cuando lleguen: en las 24 h siguientes a la entrada.' : '<b style="color:var(--warn)">Pendiente.</b> Hay que hacerlo en SES.Hospedajes en las 24 h siguientes a la entrada.') + ' Cuando esté hecho, márcalo aquí.</div>' +
           '<div class="enlaces"><button class="btn prim" id="p-boton">✅ Parte hecho</button></div>') +
       '<div class="msg" id="p-msg"></div></div>';
+  }
+  // Lo que paga el huésped (v25): se puede apuntar antes de que se vayan; la factura sale luego con ese importe
+  if (pideImporte(r)) {
+    const urge = faltaImporte(r);
+    h += '<div class="detalle" style="margin-top:12px"><h3>💶 Lo que paga el huésped</h3>' +
+      (r.importe ? '<div class="hint" style="margin-top:0"><b>' + eur(r.importe) + '</b>' + (r.impPor ? ' (escrito a mano)' : ' (del correo)') + '. Es lo que saldrá en la factura.</div>'
+        : '<div class="hint" style="margin-top:0">' + (urge ? '<b style="color:var(--warn)">Falta apuntarlo.</b> ' : 'Todavía no está apuntado. ') + 'Hace falta para la factura, que se hace el día que se van. Apúntalo cuando lo sepas.</div>') +
+      '<div class="enlaces"><button class="btn" id="im-editar">' + (r.importe ? '✏️ Cambiar el importe' : '💶 Apuntar el importe') + '</button>' + botonBooking(r) + '</div>' +
+      '<div id="im-form" hidden><label class="campo">Importe que paga el huésped (IVA incluido)<input id="im-imp" inputmode="decimal" autocomplete="off" placeholder="Ej.: 255,00" value="' + esc(r.importe ? String(r.importe).replace('.', ',') : '') + '"></label>' +
+      '<div class="hint">' + ayudaImporte(r) + (r.importe ? ' Para quitarlo, bórralo y guarda.' : '') + '</div>' +
+      '<div class="enlaces"><button class="btn" id="im-guardar">Guardar importe</button></div></div><div class="msg" id="im-msg"></div></div>';
   }
   if (enChoque(r.id)) h += '<div class="aviso" style="margin-top:12px"><b>⚠️ Se solapa con otra reserva</b>Revísalo en las plataformas.</div>';
   if (r.cancelCorreo) h += '<div class="aviso" style="margin-top:12px"><b>❌ Cancelada</b>' + esc(canal(r)) + ' avisó por correo de que esta reserva se ha cancelado, pero el calendario aún tiene esas fechas cerradas. Si no va a venir nadie, ábrelas en ' + esc(canal(r) === 'Smartbox' ? 'Booking (y en Airbnb si también las cerraste)' : r.plat) + '.</div>';
@@ -549,7 +633,6 @@ function abrirReserva(id) {
         : '') +
       '<div class="msg" id="m-marca"></div></div>';
   }
-  if (r.plat === 'Booking' && r.marca === 'reserva' && !r.nombre) h += '<div class="hint">Booking no manda el nombre del huésped ni por calendario ni por correo: está en la app de Booking' + (r.numPlat ? ' (reserva nº ' + esc(r.numPlat) + ')' : '') + '.</div>';
   // Nota privada: se guarda en el motor, nunca en la plataforma
   const quien = r.notaPor ? (r.notaPor === SES.email ? 'ti' : r.notaPor) : '';
   h += '<label class="campo">📝 Nota privada (solo la veis vosotros)<textarea id="n-texto" maxlength="1000" placeholder="Ej.: llegan a las 23h, traen cuna, ya pagado…">' + esc(r.notas || '') + '</textarea></label>' +
@@ -570,6 +653,18 @@ function abrirReserva(id) {
     catch (e) { $('#n-msg').innerHTML = '<div class="aviso mal">' + esc(msgError(e)) + '</div>'; b.disabled = false; b.textContent = 'Guardar nota'; }
   };
   $('#n-guardar').onclick = guardarNota;
+  if ($('#h-editar')) $('#h-editar').onclick = () => { $('#h-form').hidden = !$('#h-form').hidden; if (!$('#h-form').hidden) ($('#h-nom').disabled ? $('#h-pais') : $('#h-nom')).focus(); };
+  if ($('#h-guardar')) $('#h-guardar').onclick = async () => {
+    const b = $('#h-guardar'); b.disabled = true; b.textContent = 'Guardando…';
+    try { D = await api('huesped', { id: r.id, nombre: $('#h-nom').value, pais: paisBonito($('#h-pais').value), personas: $('#h-pers').value }); guardar('nv-datos', D); render(); toast('Datos del huésped guardados', r.id); abrirReserva(r.id); }
+    catch (e) { $('#h-msg').innerHTML = '<div class="aviso mal">' + esc(msgError(e)) + '</div>'; $('#h-msg').scrollIntoView({ block: 'nearest' }); b.disabled = false; b.textContent = 'Guardar datos'; }
+  };
+  if ($('#im-editar')) $('#im-editar').onclick = () => { $('#im-form').hidden = !$('#im-form').hidden; if (!$('#im-form').hidden) $('#im-imp').focus(); };
+  if ($('#im-guardar')) $('#im-guardar').onclick = async () => {
+    const b = $('#im-guardar'), v = $('#im-imp').value; b.disabled = true; b.textContent = 'Guardando…';
+    try { D = await api('importe', { id: r.id, importe: v }); guardar('nv-datos', D); render(); toast(v.trim() ? 'Importe guardado' : 'Importe quitado', r.id); abrirReserva(r.id); }
+    catch (e) { $('#im-msg').innerHTML = '<div class="aviso mal">' + esc(msgError(e)) + '</div>'; $('#im-msg').scrollIntoView({ block: 'nearest' }); b.disabled = false; b.textContent = 'Guardar importe'; }
+  };
   if ($('#t-editar')) $('#t-editar').onclick = () => { $('#t-form').hidden = !$('#t-form').hidden; if (!$('#t-form').hidden) $('#t-tel').focus(); };
   if ($('#nb-editar')) $('#nb-editar').onclick = () => { $('#nb-form').hidden = !$('#nb-form').hidden; if (!$('#nb-form').hidden) $('#nb-num').focus(); };
   if ($('#nb-guardar')) $('#nb-guardar').onclick = async () => {
@@ -638,6 +733,24 @@ const FRASES = {
 // Idioma probable por el prefijo del teléfono (se puede cambiar con un toque)
 const PREFIJOS = { es: ['34', '52', '54', '56', '57', '51', '58', '53', '591', '593', '595', '598', '502', '503', '504', '505', '506', '507', '1809', '1829', '1849'],
   fr: ['33', '352', '377'], de: ['49', '43', '41', '423'], it: ['39', '378'], pt: ['351', '55'], nl: ['31', '32'] };
+// Sin teléfono, por el país del huésped (v25)
+const PAISES = [['España', 'es'], ['Francia', 'fr'], ['Italia', 'it'], ['Alemania', 'de'], ['Portugal', 'pt'], ['Reino Unido', 'en'], ['Estados Unidos', 'en'],
+  ['Países Bajos', 'nl'], ['Bélgica', 'fr'], ['Suiza', 'de'], ['Austria', 'de'], ['Irlanda', 'en'], ['México', 'es'], ['Argentina', 'es'], ['Colombia', 'es'],
+  ['Chile', 'es'], ['Perú', 'es'], ['Brasil', 'pt'], ['Canadá', 'en'], ['Australia', 'en'], ['Polonia', 'en'], ['China', 'en'], ['Japón', 'en'], ['Corea del Sur', 'en']];
+const OTROS_PAISES = { es: ['venezuela', 'uruguay', 'paraguay', 'bolivia', 'ecuador', 'cuba', 'guatemala', 'honduras', 'el salvador', 'nicaragua', 'costa rica', 'panama', 'republica dominicana', 'puerto rico', 'spain', 'espagne'],
+  fr: ['france', 'belgique', 'luxemburgo', 'luxembourg', 'monaco', 'francia'], de: ['germany', 'deutschland', 'osterreich', 'schweiz'], it: ['italy', 'san marino'], pt: ['brazil'],
+  nl: ['holanda', 'netherlands', 'nederland', 'paises bajos'] };
+function idiomaPais(p) {
+  const t = sinAcentos(p).replace(/[.]/g, '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  const x = PAISES.find(q => sinAcentos(q[0]) === t);
+  if (x) return x[1];
+  const l = Object.keys(OTROS_PAISES).find(k => OTROS_PAISES[k].indexOf(t) >= 0);
+  return l || 'en';
+}
+/* «italia» → «Italia», «espana» → «España» (si es uno de la lista; si no, como se escribió) */
+function paisBonito(p) { const t = sinAcentos(p).replace(/\s+/g, ' ').trim(), x = PAISES.find(q => sinAcentos(q[0]) === t); return x ? x[0] : String(p || '').trim(); }
+function idiomaPara(r) { return r.tel ? idiomaDe(r.tel) : idiomaPais(r.pais || '') || 'es'; }
 function idiomaDe(tel) {
   const t = String(tel || '').replace(/\D/g, '');
   if (!t) return 'es';
@@ -671,7 +784,7 @@ function bienvenidaVacia(apt) { const b = (D.bienvenida || {})[apt] || {}; retur
 function abrirBienvenida(id, idioma) {
   const r = D.reservas.find(x => x.id === id);
   if (!r) return;
-  const l = idioma || idiomaDe(r.tel), m = mensajeBienvenida(r, l);
+  const l = idioma || idiomaPara(r), m = mensajeBienvenida(r, l);
   const num = r.tel ? r.tel.replace(/\D/g, '') : '';
   const enlaceWa = txt => 'https://wa.me/' + num + '?text=' + encodeURIComponent(txt);
   let h = '<h2>👋 Mensaje de bienvenida</h2><div class="hint">' + esc((r.nombre || 'Huésped') + ' · ' + r.apt + ' · entra el ' + fCorta(r.entrada)) + '</div>' +
@@ -811,6 +924,12 @@ const FACTURAS_DESDE = '2026-12-01';
 const LIMITE_SIMPLIFICADA = 400;
 const PDFS = {};   // PDF ya descargados en esta sesión: id → {pdf, archivo}
 function llevaFactura(r) { return !esCierre(r) && r.salida > FACTURAS_DESDE && r.salida <= D.hoy; }
+/* v25: el importe se puede apuntar antes. Se pide en las estancias con IVA sin factura; «falta» desde 3 días antes de entrar */
+function pideImporte(r) { return !esCierre(r) && !sinAclarar(r) && r.salida > FACTURAS_DESDE && !r.factura; }
+function faltaImporte(r) { return pideImporte(r) && !r.importe && r.entrada <= sumar(D.hoy, 3) && r.salida >= D.hoy; }
+function personasTxt(n) { return n + (Number(n) === 1 ? ' persona' : ' personas'); }
+const BOOKING_EXTRANET = 'https://admin.booking.com/';
+function botonBooking(r) { return r.plat === 'Booking' && r.marca === 'reserva' ? '<a class="btn" target="_blank" rel="noopener" href="' + BOOKING_EXTRANET + '">🌐 Abrir Booking</a>' : ''; }
 function eur(x) { const [a, b] = Number(x || 0).toFixed(2).split('.'); return a.replace(/\B(?=(\d{3})+(?!\d))/g, '.') + ',' + b + ' €'; }
 function trimestre(ymd) { return ymd.slice(0, 4) + '-T' + Math.ceil(Number(ymd.slice(5, 7)) / 3); }
 const NOMBRE_TRIM = { 1: 'enero–marzo', 2: 'abril–junio', 3: 'julio–septiembre', 4: 'octubre–diciembre' };
@@ -880,14 +999,14 @@ function abrirFactura(id) {
   const telHint = !telV && r.tel4 ? 'Acaba en ' + esc(r.tel4) + '. El número completo está en la app de ' + esc(r.plat) + '.' : 'Con el prefijo del país, por ejemplo +34 600 123 456.';
   if (!r.factura) {
     h += '<label class="campo">Importe que pagó el huésped (IVA incluido)<input id="fa-imp" inputmode="decimal" autocomplete="off" placeholder="Ej.: 255,00" value="' + esc(r.importe ? String(r.importe).replace('.', ',') : '') + '"></label>' +
-      '<div class="hint">' + ayudaImporte(r) + '</div>' +
+      '<div class="hint">' + ayudaImporte(r) + '</div>' + (botonBooking(r) ? '<div class="enlaces">' + botonBooking(r) + '</div>' : '') +
       '<label class="campo">Teléfono del huésped (para WhatsApp)<input id="fa-tel" inputmode="tel" autocomplete="off" value="' + esc(telV) + '"></label>' +
       '<div class="hint">' + telHint + '</div>' +
       '<div id="fa-huesped" hidden><div class="hint" style="margin-top:14px"><b>Más de ' + LIMITE_SIMPLIFICADA + ' €: factura completa.</b> Son los mismos datos que pones en el parte de viajeros (SES.Hospedajes).</div>' +
       '<label class="campo">Nombre y apellidos<input id="fa-nom" autocomplete="off" value="' + esc(r.nombre || '') + '"></label>' +
       '<label class="campo">DNI, NIE o pasaporte<input id="fa-doc" autocomplete="off"></label>' +
       '<label class="campo">Domicilio (calle, número, ciudad, código postal)<textarea id="fa-dom" style="min-height:64px"></textarea></label>' +
-      '<label class="campo">País<input id="fa-pais" autocomplete="off" placeholder="España"></label></div>' +
+      '<label class="campo">País<input id="fa-pais" autocomplete="off" placeholder="España" value="' + esc(r.pais || '') + '"></label></div>' +
       '<div class="msg" id="fa-msg"></div>' +
       '<div class="acciones"><button class="btn" id="fa-volver">Cerrar</button><button class="btn prim" id="fa-hacer">Hacer factura</button></div>' +
       '<button class="btn tuto-ayuda-fila" style="margin-top:12px" data-accion="tuto" data-tema="facturas">❓ Ayuda con las facturas</button>';
@@ -1009,12 +1128,22 @@ function abrirRectificar(r) {
 
 /* ---------- Menú ---------- */
 function abrirMenu() {
-  let h = '<h2>Menú</h2><div class="hint">Has entrado como <b>' + esc(SES.email) + '</b></div><div class="menu-lista">';
+  let h = '<h2>Menú</h2><div class="hint">Has entrado como <b>' + esc(SES.email) + '</b></div>' +
+    '<div class="detalle" style="margin:12px 0"><h3>🔠 Tamaño de la letra</h3><div class="seg" id="m-letra">' +
+    LETRAS.map(x => '<button class="' + (x[0] === letraActual() ? 'on' : '') + '" data-tam="' + x[0] + '" style="font-size:' + Math.round(15 * x[2]) + 'px">' + x[1] + '</button>').join('') +
+    '</div><div class="hint" style="margin-bottom:0">Solo en este móvil.</div></div><div class="menu-lista">';
   if (SES.admin) h += '<button class="btn" id="m-cal">Calendarios de las plataformas</button><button class="btn" id="m-disp">Dispositivos conectados</button><button class="btn" id="m-reg">Registro de actividad</button>';
   h += '<button class="btn" id="m-ayuda">❓ Ayuda: cómo funciona la app</button><button class="btn" id="m-bienv">👋 Mensaje de bienvenida</button><button class="btn peligro" id="m-salir">Cerrar sesión en este móvil</button><button class="btn prim" id="m-cerrar">Volver</button></div><div class="msg" id="m-msg"></div>';
   abrirHoja(h);
   if (SES.admin) { $('#m-cal').onclick = abrirCalendarios; $('#m-disp').onclick = abrirDispositivos; $('#m-reg').onclick = () => abrirRegistro(); }
   $('#m-cerrar').onclick = cerrarHoja;
+  document.querySelectorAll('#m-letra [data-tam]').forEach(b => {
+    b.onclick = () => {
+      guardar('nv-letra', b.dataset.tam); aplicarLetra(); render();
+      document.querySelectorAll('#m-letra [data-tam]').forEach(x => x.classList.toggle('on', x === b));
+      toast('Letra: ' + b.textContent);
+    };
+  });
   $('#m-bienv').onclick = () => abrirDatosBienvenida();
   $('#m-ayuda').onclick = () => { cerrarHoja(); abrirTutorial(); };
   $('#m-salir').onclick = async () => { try { await llamar({ accion: 'salir', token: SES.token }); } catch (e) { /* nada */ } salirLocal(); };
@@ -1084,6 +1213,13 @@ const TIPOS_REG = {
   telefono: ['📞', 'Guardó el teléfono de un huésped'],
   telefono_borrado: ['📞', 'Borró el teléfono de un huésped'],
   numero: ['🔢', 'Escribió el nº de una reserva de Booking'],
+  huesped: ['👤', 'Escribió los datos de un huésped'],
+  huesped_borrado: ['👤', 'Borró los datos de un huésped'],
+  deshecho_huesped: ['↩️', 'Deshizo el cambio de los datos de un huésped'],
+  importe: ['💶', 'Apuntó lo que paga un huésped'],
+  importe_borrado: ['💶', 'Quitó el importe de una reserva'],
+  deshecho_importe: ['↩️', 'Deshizo el cambio de un importe'],
+  ayuda: ['❓', 'Miró la ayuda'],
   numero_borrado: ['🔢', 'Quitó el nº de una reserva de Booking'],
   deshecho_numero: ['↩️', 'Deshizo el cambio de un nº de reserva'],
   parte: ['📋', 'Marcó un parte de viajeros como hecho'],
@@ -1117,6 +1253,10 @@ const TIPOS_REG = {
   correo_fallo: ['⚠️', 'No se pudo enviar el código por email'],
 };
 let REG = null, regFiltro = 'todos';
+/* «Android · facturas» → «Android · Facturas, paso a paso» */
+function detalleAyuda(d) {
+  return String(d).replace(/ · ([a-z]+)$/, (m, t) => ' · ' + (t === 'indice' ? 'la lista de temas' : t === 'practica' ? 'factura de práctica' : '«' + ((TEMAS.find(x => x.id === t) || {}).t || t) + '»'));
+}
 function diaReg(t) {
   const d = t.slice(0, 10), hoy = hoyLocal();
   if (d === hoy) return 'Hoy';
@@ -1147,7 +1287,7 @@ async function abrirRegistro(recargar) {
     const alerta = /fallo|bloqueado|no_autorizado|expulsado|token_invalido|sin_permiso|peticion_rara|limite|caducado$|calendario_mal|_parado$/.test(x.k);
     h += '<div class="dato" style="align-items:flex-start"><span style="min-width:52px">' + esc(x.t.slice(11, 16)) + '</span><div style="flex:1;min-width:0">' +
       '<b' + (alerta ? ' style="color:var(--bad)"' : '') + '>' + tp[0] + ' ' + esc(tp[1]) + '</b>' +
-      '<div style="font-size:14px;color:var(--muted);overflow-wrap:anywhere">' + esc(x.e || 'desconocido') + (x.d ? ' · ' + esc(x.d) : '') + '</div></div></div>';
+      '<div style="font-size:14px;color:var(--muted);overflow-wrap:anywhere">' + esc(x.e || 'desconocido') + (x.d ? ' · ' + esc(x.k === 'ayuda' ? detalleAyuda(x.d) : x.d) : '') + '</div></div></div>';
   });
   if (dia) h += '</div>';
   h += '<div class="acciones"><button class="btn" id="r-act">Actualizar</button><button class="btn prim" id="r-cerrar">Cerrar</button></div>';
@@ -1223,6 +1363,8 @@ const dAviso = (mal, b, txt, foco) => '<div class="aviso' + (mal ? ' mal' : '') 
 const dBtn = (txt, prim, foco) => '<span class="btn' + (prim ? ' prim' : '') + F_(foco) + '">' + txt + '</span>';
 const dDato = (k, v, foco) => '<div class="dato' + F_(foco) + '"><span>' + k + '</span><b>' + v + '</b></div>';
 const dBuscar = foco => '<div class="buscador"><span class="falso-input' + F_(foco) + '">🔍 Buscar huésped, nº de reserva o teléfono</span></div>';
+const dResumen = foco => '<div class="resumen' + F_(foco) + '"><p>🧳 Hoy sale John Smith del Patio.</p><p>🔑 Hoy entra María García en la Catedral.</p><p>📅 Próxima llegada: el lunes 7 de diciembre, Patio (Booking).</p></div>';
+const dPliegue = (t, sub, foco, abierto, cuerpo, cls) => '<div class="pliegue' + (cls ? ' ' + cls : '') + '"' + (abierto ? ' open' : '') + '><div class="pl-sum' + F_(foco) + '"><span class="pl-t">' + t + '<small>' + sub + '</small></span><span class="pl-v">' + (abierto ? 'Ocultar ▴' : 'Ver ▾') + '</span></div>' + (cuerpo || '') + '</div>';
 const dToast = foco => '<div class="tuto-toast' + F_(foco) + '"><span>✅ Marcado como hecho</span><u>Deshacer</u></div>';
 const dFicha = (cuerpo, cls) => '<div class="tuto-hoja' + (cls ? ' ' + cls : '') + '">' + cuerpo + '</div>';
 const dCampo = (lab, val, foco, ph) => '<div class="campo' + F_(foco) + '">' + lab + '<span class="falso-input' + (val ? '' : ' ph') + '">' + (val || ph || '') + '</span></div>';
@@ -1243,42 +1385,49 @@ const TEMAS = [
         dCard({ p: 'Vrbo', pill: 'Vrbo', apt: 'Vistas a la Catedral', tag: 'En 6 días', f: 'jue 10 dic → dom 13 dic', n: '3 noches', quien: 'John Smith · 📞 …9123' })) },
     { t: 'Solo mira: no puedes romper nada', x: 'La app <b>nunca cancela, cambia ni borra</b> nada en Booking, Airbnb o Vrbo.<br>Lo que toques aquí (casillas, notas, marcas) se queda en la app.<br>Para cancelar o mover una reserva hay que hacerlo en la propia plataforma, como siempre.',
       d: dDemo('<div class="tuto-grande">🛡️</div><div class="tuto-centro">Booking · Airbnb · Vrbo<br><b>siguen igual</b> toques lo que toques aquí</div>') },
-    { t: 'Para qué te va a servir', x: '<ul class="tuto-lista"><li>Ver quién <b>entra y sale</b> cada día.</li><li>Apuntar lo que ya está hecho: limpieza, llegada, parte de viajeros.</li><li><b>Llamar</b> o escribir por <b>WhatsApp</b> al huésped.</li><li>Mandar el <b>mensaje de bienvenida</b> en su idioma.</li><li>Hacer y enviar las <b>facturas</b>.</li><li>Avisarte si hay un problema, como una doble reserva.</li></ul>' },
+    { t: 'Para qué te va a servir', x: '<ul class="tuto-lista"><li>Ver quién <b>entra y sale</b> cada día.</li><li>Apuntar lo que ya está hecho: la llegada y el parte de viajeros.</li><li><b>Llamar</b> o escribir por <b>WhatsApp</b> al huésped.</li><li>Mandar el <b>mensaje de bienvenida</b> en su idioma.</li><li>Hacer y enviar las <b>facturas</b>.</li><li>Avisarte si hay un problema, como una doble reserva.</li></ul>' },
     { t: 'Cada mañana, un email', x: 'Todos los días a las <b>8:00</b> te llega un email con el resumen: quién entra, quién sale, quién está alojado, las notas, los partes pendientes y las facturas por hacer.<br>Si solo lees ese email, ya sabes lo importante del día.',
       d: dDemo('<div class="tuto-email"><b>📧 Resumen de hoy · Reservas Nuncio Viejo</b><br>Hoy: entra María García (Vistas a la Catedral)<br>Alojados ahora: Patio Toledano<br>Mañana: sale John Smith<br>🧾 1 factura por hacer</div>') },
     { t: 'Si te equivocas, no pasa nada', x: 'Casi todo lo que marcas se puede <b>deshacer</b>: abajo sale un aviso con «Deshacer» unos segundos.<br>Y nada llega al huésped si tú no lo mandas.<br>Lo único que no se borra son las facturas, y para eso está «Corregir» (lo verás en el tema de Facturas).',
-      d: dDemo(dTarea('🧹 Limpiar Vistas a la Catedral', 'Sale María García', true) + dToast(true)) },
+      d: dDemo(dTarea('🔑 Recibir a María García', 'Vistas a la Catedral', true) + dToast(true)) },
   ] },
   { id: 'pantalla', ico: '📋', t: 'La pantalla principal', sub: 'Qué es cada cosa', pasos: [
     { t: 'Arriba del todo', x: '«<b>Comprobado hace 5 min</b>» es la última vez que la app miró las plataformas.<br>Si quieres que mire ahora mismo, toca el botón de las <b>flechas en círculo</b> (↻) y espera unos segundos.',
       d: dDemo(dCab('sync')) },
-    { t: 'Los otros botones de arriba', x: '<b>❓ Ayuda</b> abre esto que estás viendo, siempre que lo necesites.<br>El de las <b>tres rayas</b> es el menú: ahí están los datos del mensaje de bienvenida y cerrar la sesión.',
+    { t: 'Los otros botones de arriba', x: '<b>❓ Ayuda</b> abre esto que estás viendo, siempre que lo necesites.<br>El de las <b>tres rayas</b> es el menú: ahí están el tamaño de la letra, los datos del mensaje de bienvenida y cerrar la sesión.',
       d: dDemo(dCab('ayuda')) },
+    { t: 'Letra más grande', x: 'Si la letra se ve pequeña, toca el <b>menú</b> (las tres rayas) y en «<b>🔠 Tamaño de la letra</b>» elige <b>Grande</b> o <b>Muy grande</b>.<br>Se queda así en este móvil.',
+      d: dDemo(dCab('menu') + dFicha('<div class="detalle"><h3>🔠 Tamaño de la letra</h3><div class="seg"><span class="segb">Normal</span><span class="segb on tuto-foco">Grande</span><span class="segb">Muy grande</span></div></div>')) },
     { t: 'Las cuatro pestañas', x: '<b>Próximas</b>: la lista de reservas (es la que más vas a usar).<br><b>Calendario</b>: el mes entero.<br><b>Ocupación</b>: cuánto se ha alquilado.<br><b>Facturas</b>: las facturas por hacer y enviar.<br>Toca una para cambiar.',
       d: dDemo(dTabs('Próximas', 'tabs')) },
+    { t: 'La frase de arriba', x: 'Lo primero de «Próximas» es un <b>resumen del día</b> en palabras: quién sale, quién entra, quién está alojado y cuándo es la próxima llegada.<br>Si solo lees eso, ya sabes lo de hoy.',
+      d: dDemo(dTabs('Próximas') + dResumen(true)) },
     { t: 'Ver un solo apartamento', x: 'Con «<b>Los dos</b>» ves todo. Toca «Vistas a la Catedral» o «Patio Toledano» para ver solo ese apartamento.',
       d: dDemo(dTabs('Próximas') + dChips(true)) },
     { t: 'Cómo se lee una tarjeta', x: 'Cada reserva es una tarjeta:<br>• El <b>color</b> y la etiqueta dicen de dónde viene: <span class="tuto-c p-Booking">Booking</span> <span class="tuto-c p-Airbnb">Airbnb</span> <span class="tuto-c p-Vrbo">Vrbo</span> <span class="tuto-c p-Smartbox">Smartbox</span> <span class="tuto-c p-Directa">Externa</span>.<br>• A la derecha, <b>cuándo</b>: «Entra hoy», «Sale mañana», «En 3 días»…<br>• Debajo, las <b>fechas</b>, las noches y el huésped.',
       d: dDemo(dCard({ p: 'Airbnb', tag: 'Entra hoy', quien: 'María García · 📞 …4567', fpill: true, ftag: true, ffechas: true })) },
-    { t: 'Las tarjetas grises', x: 'Las grises con <b>🔒 Cerrado</b> son fechas que cerraste tú a mano. <b>No son reservas</b>: no hay que hacer nada con ellas.',
-      d: dDemo(dCard({ p: 'Bloqueo', pill: '🔒 Cerrado', apt: 'Patio Toledano', tag: 'En 5 días', f: 'mié 9 dic → jue 10 dic', n: '1 noche', extra: '<div class="quien vacio" style="font-size:13px">Fechas cerradas a mano (no es reserva)</div>', foco: true })) },
-    { t: 'Ordenadas por cuándo', x: 'La lista está en grupos: <b>Hoy</b>, <b>Ahora alojados</b>, <b>Mañana</b>, <b>Próximos 7 días</b> y <b>Más adelante</b>.<br>Lo de arriba es lo más urgente.',
+    { t: 'Ordenadas por cuándo', x: 'La lista está en grupos: <b>Hoy</b>, <b>Ahora alojados</b>, <b>Mañana</b> y <b>Próximos 7 días</b>.<br>Lo de arriba es lo más urgente.',
       d: dDemo(dGrupo('<span class="tuto-foco">Hoy</span>') + tarjetaEjemplo() + dGrupo('Ahora alojados') + dCard({ p: 'Booking', pill: 'Booking', apt: 'Patio Toledano', tag: 'Sale mañana', f: 'mar 1 dic → sáb 5 dic', n: '4 noches', quien: 'nº 1234567890' })) },
+    { t: 'Lo de más adelante, por meses', x: 'Debajo, en «<b>Más adelante</b>», las reservas van <b>por meses</b>. Los meses lejanos salen <b>cerrados</b>, para que la lista no sea tan larga.<br>Toca el mes («<b>Ver ▾</b>») para ver sus reservas, y otra vez para cerrarlo.',
+      d: dDemo(dGrupo('Más adelante') + dPliegue('Diciembre', '3 reservas · Catedral 2 · Patio 1', false, true, dCard({ p: 'Vrbo', pill: 'Vrbo', apt: 'Vistas a la Catedral', tag: 'En 12 días', f: 'jue 10 dic → dom 13 dic', n: '3 noches', quien: 'John Smith' })) +
+        dPliegue('Enero 2027', '4 reservas · Catedral 3 · Patio 1', true)) },
+    { t: 'Las fechas cerradas a mano', x: 'Las fechas que cerráis vosotros <b>no son reservas</b>, así que ya no se mezclan con ellas: van todas juntas <b>al final</b>, en «<b>🔒 fechas cerradas a mano</b>».<br>No hay que hacer nada con ellas. Si quieres verlas, toca «Ver ▾».',
+      d: dDemo(dGrupo('No son reservas') + dPliegue('🔒 6 fechas cerradas a mano', 'Cerradas por vosotros: no hay que hacer nada', true, false, '', 'pl-cierres')) },
     { t: 'Buscar una reserva', x: 'Escribe en el <b>buscador</b> el nombre del huésped, el número de reserva o el teléfono. Encuentra también las reservas pasadas.',
       d: dDemo(dBuscar(true) + tarjetaEjemplo()) },
     { t: 'Para ver todo de una reserva', x: '<b>Toca la tarjeta</b>. Se abre su ficha con todos los datos. Lo vemos en el tema «Abrir una reserva».',
       d: dDemo(tarjetaEjemplo(true)) },
   ] },
-  { id: 'hoy', ico: '✅', t: 'Lo de cada día: «Para hoy»', sub: 'Limpieza, llegadas y parte de viajeros', pasos: [
-    { t: 'Lo que hay que hacer hoy', x: 'Los días que hay algo que hacer, arriba de «Próximas» sale «<b>Para hoy</b>» con una casilla por tarea:<br>🧹 <b>Limpiar</b> el apartamento que queda libre.<br>🔑 <b>Recibir</b> al huésped que llega.<br>📋 Hacer su <b>parte de viajeros</b>.',
-      d: dDemo(dGrupo('Para hoy · 0 de 3 hecho') + dTarea('🧹 Limpiar Vistas a la Catedral', 'Sale John Smith · hoy entra María García') + dTarea('🔑 Recibir a María García', 'Vistas a la Catedral') + dTarea('📋 Parte de viajeros de María García', 'En SES.Hospedajes · Vistas a la Catedral')) },
+  { id: 'hoy', ico: '✅', t: 'Lo de cada día: «Para hoy»', sub: 'Llegadas y parte de viajeros', pasos: [
+    { t: 'Lo que hay que hacer hoy', x: 'Los días que hay algo que hacer, arriba de «Próximas» sale «<b>Para hoy</b>» con una casilla por tarea:<br>🔑 <b>Recibir</b> al huésped que llega.<br>📋 Hacer su <b>parte de viajeros</b>.',
+      d: dDemo(dGrupo('Para hoy · 0 de 2 hecho') + dTarea('🔑 Recibir a María García', 'Vistas a la Catedral') + dTarea('📋 Parte de viajeros de María García', 'En SES.Hospedajes · Vistas a la Catedral')) },
     { t: 'Cuando esté hecho, márcalo', x: 'Toca la casilla: se pone <b>verde</b> y se tacha.<br>Lo ve todo el que tenga la app, así sabemos que está hecho <b>sin tener que llamar</b>.',
-      d: dDemo(dGrupo('Para hoy · 1 de 3 hecho') + dTarea('🧹 Limpiar Vistas a la Catedral', 'Sale John Smith · hoy entra María García', true, true) + dTarea('🔑 Recibir a María García', 'Vistas a la Catedral')) },
+      d: dDemo(dGrupo('Para hoy · 1 de 2 hecho') + dTarea('🔑 Recibir a María García', 'Vistas a la Catedral', true, true) + dTarea('📋 Parte de viajeros de María García', 'En SES.Hospedajes · Vistas a la Catedral')) },
     { t: '¿Lo marcaste sin querer?', x: 'Abajo sale un aviso con «<b>Deshacer</b>» durante unos segundos: tócalo y queda como estaba.<br>Si ya se ha ido el aviso, vuelve a tocar la casilla y se desmarca.',
       d: dDemo(dTarea('🔑 Recibir a María García', 'Vistas a la Catedral', true) + dToast(true)) },
     { t: 'El parte de viajeros', x: 'Es <b>obligatorio</b>: se hace en la web de <b>SES.Hospedajes</b> en las 24 horas siguientes a la entrada.<br>La app <b>no lo hace por ti</b>: solo te lo recuerda hasta que lo marques como hecho.<br>Si se pasa el día, sale un aviso amarillo arriba.',
       d: dDemo(dAviso(false, '📋 Un parte de viajeros sin hacer', 'Son obligatorios en SES.Hospedajes en las 24 h siguientes a la entrada. Cuando esté hecho, márcalo en la reserva.', true)) },
-    { t: 'Días de cambio', x: 'Si en una tarjeta pone «<b>🔄 Día de cambio</b>», ese día sale un huésped y entra otro en el mismo apartamento.<br>La limpieza tiene que caber entre la salida y la entrada.',
+    { t: 'Días de cambio', x: 'Si en una tarjeta pone «<b>🔄 Día de cambio</b>», ese día sale un huésped y entra otro en el mismo apartamento.',
       d: dDemo(dCard({ p: 'Airbnb', tag: 'Entra mañana', quien: 'María García', extra: '<div class="quien tuto-foco" style="font-size:13px">🔄 Día de cambio: ese día sale otro huésped</div>' })) },
   ] },
   { id: 'reserva', ico: '📖', t: 'Abrir una reserva', sub: 'Llamar, WhatsApp, bienvenida y notas', pasos: [
@@ -1287,6 +1436,8 @@ const TEMAS = [
         dDato('Entrada', 'viernes 4 de diciembre') + dDato('Salida', 'domingo 6 de diciembre') + dDato('Noches', '2') + dDato('Huésped', 'María García') + dDato('Teléfono', '+34 600 00 45 67') + '</div>')) },
     { t: 'Llamar o escribir al huésped', x: 'Toca <b>📞 Llamar</b> o <b>💬 WhatsApp</b> y el móvil lo hace solo, sin marcar el número.<br>Booking no manda el teléfono: si lo necesitas, míralo en la app de Booking y escríbelo con «Añadir el teléfono del huésped».',
       d: dDemo(dFicha('<div class="enlaces">' + dBtn('📞 Llamar', false, true) + dBtn('💬 WhatsApp', false, true) + '</div>')) },
+    { t: 'El nombre del huésped', x: 'Booking <b>no manda el nombre</b> del huésped. Si quieres tenerlo, toca «<b>👤 Añadir el nombre del huésped</b>» y copia de la app de Booking el <b>nombre</b>, el <b>país</b> y <b>cuántas personas</b> son.<br>Sale en la tarjeta, en el mensaje de bienvenida (en su idioma) y en la factura.',
+      d: dDemo(dFicha(dBtn('👤 Añadir el nombre del huésped', false, true) + dCampo('Nombre y apellidos', 'María García') + dCampo('País', 'Francia') + dCampo('Cuántas personas', '2 personas'))) },
     { t: 'El mensaje de bienvenida', x: 'Antes de que lleguen, toca <b>👋 Mensaje de bienvenida</b>: sale ya escrito, <b>en el idioma del huésped</b>, con la dirección, cómo llegar, las horas y el wifi.<br>Luego toca «<b>💬 Enviar por WhatsApp</b>», o «<b>📋 Copiar</b>» para pegarlo en el chat de Booking o Airbnb.',
       d: dDemo(dFicha(dBtn('👋 Mensaje de bienvenida', false, true) + '<div class="tuto-email" style="margin-top:10px">Hello María,<br>Thank you for booking with Apartamentos Nuncio Viejo! …<br>🗺️ How to get there: …</div>')) },
     { t: 'Los datos de la bienvenida', x: 'La dirección, las horas, el wifi y cómo se entra se escriben <b>una sola vez</b>, en español, en el <b>menú</b> (las tres rayas) → «👋 Mensaje de bienvenida». La app los traduce sola.',
@@ -1336,9 +1487,12 @@ const TEMAS = [
     { t: 'La pestaña Facturas', x: 'Tiene tres grupos:<br><b>Por hacer</b>: falta hacer la factura.<br><b>Por enviar</b>: está hecha pero falta mandarla al huésped.<br><b>Enviadas</b>: ya está todo.<br>Arriba sale el IVA del trimestre: es solo para que lo sepas, no tienes que hacer nada con él.',
       d: dDemo(dAviso(false, 'IVA de este trimestre (octubre–diciembre)', '46,36 € de IVA en 2 facturas (510,00 € cobrados)') + dGrupo('<span class="tuto-foco">Por hacer</span>') +
         dCard({ p: 'Airbnb', tag: 'Por hacer', tagN: true, quien: 'María García · 255,00 €' }) + dGrupo('Enviadas') + dCard({ p: 'Vrbo', pill: 'Vrbo', apt: 'Patio Toledano', tag: 'Enviada', f: 'lun 30 nov → jue 3 dic', n: '3 noches', quien: 'John Smith · NV2026-0001 · 255,00 €' })) },
-    { t: 'Paso 1: el importe', x: 'Toca la estancia que está «Por hacer». Arriba pone el <b>importe que pagó el huésped, con el IVA incluido</b>.<br>Muchas veces <b>ya viene puesto</b>, porque Airbnb, Vrbo y Smartbox lo mandan por correo. Solo revisa que está bien.',
+    { t: 'Paso 1: el importe', x: 'Toca la estancia que está «Por hacer». Arriba pone el <b>importe que pagó el huésped, con el IVA incluido</b>.<br>Muchas veces <b>ya viene puesto</b>, porque Airbnb, Vrbo y Smartbox lo mandan por correo (o porque lo apuntaste antes). Solo revisa que está bien.',
       d: dDemo(fichaFactura('imp')) },
     { t: '¿De dónde saco el importe?', x: 'Si no viene puesto, debajo de la casilla la app te dice dónde mirar. Resumen:<ul class="tuto-lista"><li><b>Booking</b>: no lo manda por correo. En la extranet → Reservas → esa reserva: el <b>precio total</b> que paga el huésped.</li><li><b>Airbnb</b>: «Precio de la habitación por X noches» (sin la comisión de Airbnb).</li><li><b>Vrbo</b>: «Importe de la reserva» (sin la tasa de servicio).</li><li><b>Smartbox</b>: el «Precio de la experiencia» del correo de la reserva (no lo que te ingresan).</li><li><b>Externa</b>: lo que te pagó el huésped.</li></ul>' },
+    { t: 'Mejor, apúntalo antes', x: 'No hace falta esperar al último día. Cuando sepas lo que paga (por ejemplo, el día que llegan), abre la reserva y toca «<b>💶 Apuntar el importe</b>».<br>Con Booking, «<b>🌐 Abrir Booking</b>» te lleva a la extranet para mirarlo.<br>Si falta, la tarjeta lo dice: «<b>💶 Falta apuntar lo que paga</b>».',
+      d: dDemo(dCard({ p: 'Booking', pill: 'Booking', apt: 'Patio Toledano', tag: 'Sale mañana', f: 'mar 1 dic → sáb 5 dic', n: '4 noches', quien: 'María García', extra: '<div class="quien tuto-foco" style="font-size:13px;color:var(--warn);font-weight:700">💶 Falta apuntar lo que paga</div>' }) +
+        dFicha('<div class="detalle"><h3>💶 Lo que paga el huésped</h3><div class="enlaces">' + dBtn('💶 Apuntar el importe', false, true) + dBtn('🌐 Abrir Booking') + '</div></div>')) },
     { t: 'Si pasa de 400 €', x: 'Cuando el importe pasa de <b>400 €</b>, la factura tiene que llevar los datos del huésped: <b>nombre, DNI o pasaporte, domicilio y país</b>. La app te pide las casillas sola.<br>Son <b>los mismos datos que pones en el parte de viajeros</b>. Hasta 400 € no hace falta nada de esto.',
       d: dDemo(dFicha(dCampo('Importe que pagó el huésped (IVA incluido)', '520,00') + '<div class="hint"><b>Más de 400 €: factura completa.</b> Son los mismos datos que pones en el parte de viajeros (SES.Hospedajes).</div>' +
         dCampo('Nombre y apellidos', 'María García López', true) + dCampo('DNI, NIE o pasaporte', '', true, 'Ej.: 12345678Z'))) },
@@ -1367,6 +1521,12 @@ const TEMAS = [
 
 /* ---------- Abrir, cerrar y moverse ---------- */
 function tutoEstado() { return leer(TUTO_K) || {}; }
+const AYUDA_VISTA = new Set();
+function apuntarAyuda(tema) {
+  if (!SES || AYUDA_VISTA.has(tema)) return;
+  AYUDA_VISTA.add(tema);
+  api('ayuda', { tema }).catch(() => { AYUDA_VISTA.delete(tema); });
+}
 function tutoMarcar(k, v) { const e = tutoEstado(); e[k] = v; guardar(TUTO_K, e); }
 function abrirTutorial(id) {
   tuto = { cap: null, paso: 0, seguido: false };
@@ -1374,7 +1534,7 @@ function abrirTutorial(id) {
   if (!el) { el = document.createElement('div'); el.id = 'tuto'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); document.body.appendChild(el); }
   el.hidden = false; document.body.classList.add('bloq');
   capaAbrir();
-  if (id && TEMAS.some(t => t.id === id)) tutoIr(id, 0); else tutoIndice();
+  if (id && TEMAS.some(t => t.id === id)) tutoIr(id, 0); else { tutoIndice(); apuntarAyuda('indice'); }
 }
 function tutoOcultar() {
   tuto = null; callar();
@@ -1420,6 +1580,7 @@ function tutoIndice() {
 function tutoIr(id, paso) {
   const i = TEMAS.findIndex(t => t.id === id), tema = TEMAS[i], p = tema.pasos[paso];
   tuto.cap = id; tuto.paso = paso;
+  if (paso === 0) apuntarAyuda(id);
   const n = tema.pasos.length, ult = paso === n - 1;
   const pct = Math.round((paso + 1) / n * 100);
   let h = barraTuto() +
@@ -1476,7 +1637,7 @@ function callar() { try { if (VOZ) VOZ.cancel(); } catch (e) { /* nada */ } }
 const PRAC = { imp: '', tel: '+34 600 00 45 67', nom: 'María García', doc: '', dom: '', pais: '', chat: false };
 function practica(paso, msg) {
   callar();
-  if (paso === 0) Object.assign(PRAC, { imp: '', doc: '', dom: '', pais: '', chat: false });
+  if (paso === 0) { Object.assign(PRAC, { imp: '', doc: '', dom: '', pais: '', chat: false }); apuntarAyuda('practica'); }
   const aviso = '<div class="tuto-practica-aviso">🧪 <b>PRÁCTICA</b> · Es de mentira: no cuenta, no gasta número y no se envía nada.</div>';
   const pie = atras => (atras ? '<div class="tuto-pie"><div class="tuto-nav"><button class="btn" id="pr-atras">← Atrás</button></div></div>' : '');
   let h = barraTuto();

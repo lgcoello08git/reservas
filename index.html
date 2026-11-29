@@ -303,6 +303,24 @@ label.campo{display:block;margin:12px 0 0;font-size:14px;font-weight:600;color:v
 @keyframes tutoBota{0%,100%{transform:translateX(-50%)}50%{transform:translateX(-50%) translateY(4px)}}
 @media (prefers-reduced-motion:reduce){.tuto-mas{animation:none}}
 .tuto-ayuda-fila{display:block;width:100%;margin:0 0 10px;font-size:16px;padding:13px}
+/* v25: frase del día, grupos plegables y tamaño de la letra */
+.resumen{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--accent);border-radius:16px;padding:8px 14px;margin:4px 0 6px;box-shadow:var(--shadow)}
+.resumen p{margin:6px 0;font-size:17px;line-height:1.35}
+.pliegue{margin:0 0 10px}
+.pliegue>summary,.pl-sum{list-style:none;display:flex;align-items:center;gap:10px;min-height:56px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;cursor:pointer;font-weight:700;font-size:17px;box-shadow:var(--shadow)}
+.pliegue>summary::-webkit-details-marker{display:none}
+.pliegue>summary::marker{content:''}
+.pl-t{flex:1 1 auto;min-width:0}
+.pl-t small{display:block;font-weight:400;font-size:14px;color:var(--muted);margin-top:1px}
+.pliegue>summary .pl-v::after{content:'Ver ▾'}
+.pliegue[open]>summary .pl-v::after{content:'Ocultar ▴'}
+.pl-v{flex:none;color:var(--accent);font-size:15px;font-weight:700;white-space:nowrap}
+.pliegue[open]>summary,.pliegue[open]>.pl-sum{margin-bottom:10px}
+.pl-cierres>summary,.pl-cierres>.pl-sum{color:var(--muted);border-style:dashed;box-shadow:none}
+#m-letra button{flex:1 1 28%;padding:12px 4px}
+.segb.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+html[data-letra="grande"] #vista,html[data-letra="grande"] #avisos,html[data-letra="grande"] #buscador,html[data-letra="grande"] .hoja>:not(.hoja-cab),html[data-letra="grande"] .tuto-cuerpo{zoom:1.15}
+html[data-letra="muygrande"] #vista,html[data-letra="muygrande"] #avisos,html[data-letra="muygrande"] #buscador,html[data-letra="muygrande"] .hoja>:not(.hoja-cab),html[data-letra="muygrande"] .tuto-cuerpo{zoom:1.3}
 </style>
 </head>
 <body>
@@ -332,6 +350,6 @@ label.campo{display:block;margin:12px 0 0;font-size:14px;font-weight:600;color:v
 <div class="velo" id="velo" hidden><div class="hoja" id="hoja" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=24"></script>
+<script src="app.js?v=25"></script>
 </body>
 </html>
