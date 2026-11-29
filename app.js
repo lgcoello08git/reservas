@@ -54,6 +54,8 @@ async function api(accion, extra) {
   const j = await llamar(Object.assign({ accion, token: SES.token, dispositivo: nombreDispositivo() }, extra || {}));
   if (j.error === 'sesion') { salirLocal(); throw new Error('sesion'); }
   if (j.error) throw new Error(j.mensaje || 'Error del servidor');
+  // Cuándo llegaron estos datos del motor: el aviso de «no está al día» se mide desde aquí, no desde ahora
+  [j, j.datos].forEach(x => { if (x && typeof x === 'object' && 'ultimaSync' in x) x.recibido = Date.now(); });
   return j;
 }
 
@@ -252,16 +254,19 @@ function render() {
 }
 
 /* Horas desde un «aaaa-mm-dd hh:mm:ss» del motor (0 si no hay fecha) y cómo decirlo */
-function horasDesde(s) { return s ? (Date.now() - new Date(s.replace(' ', 'T')).getTime()) / 36e5 : 0; }
+/* Horas que llevaba sin pasar algo (lectura de calendarios, lector de correos) cuando el motor mandó los datos.
+ * Se cuenta hasta que llegaron, no hasta ahora: al abrir la app se enseña la copia guardada (vieja) mientras llega
+ * la nueva, y eso no es que el motor esté parado. Una copia guardada sin «recibido» (de antes de v26) no avisa. */
+function retraso(s) { return s && D.recibido ? (D.recibido - new Date(s.replace(' ', 'T')).getTime()) / 36e5 : 0; }
 function desdeTxt(s) { const d = s.slice(0, 10); return (d === hoyLocal() ? 'las ' : 'el ' + fDia(d) + ' a las ') + s.slice(11, 16); }
 
 function renderAvisos() {
   const h = [];
   // El motor no ha podido leer las plataformas hace rato: lo que se ve puede ser viejo
-  if (!sinConexion && horasDesde(D.ultimaSync) >= 1) h.push('<div class="aviso mal"><b>⚠️ Puede que no esté al día</b>La app no ha podido comprobar Booking, Airbnb y Vrbo desde ' + esc(desdeTxt(D.ultimaSync)) +
+  if (!sinConexion && retraso(D.ultimaSync) >= 1) h.push('<div class="aviso mal"><b>⚠️ Puede que no esté al día</b>La app no ha podido comprobar Booking, Airbnb y Vrbo desde ' + esc(desdeTxt(D.ultimaSync)) +
     '. Toca ↻ para probar ahora' + (D.admin ? '. Si sigue igual, mira «Ejecuciones» del motor en script.google.com.' : '. Si sigue igual, avisa al administrador.') + '</div>');
   // El lector de correos no da señales (solo lo ve el administrador, que es quien puede arreglarlo)
-  if (D.admin && horasDesde(D.correosVivo) >= 3) h.push('<div class="aviso"><b>El lector de correos no da señales</b>Desde ' + esc(desdeTxt(D.correosVivo)) +
+  if (D.admin && retraso(D.correosVivo) >= 3) h.push('<div class="aviso"><b>El lector de correos no da señales</b>Desde ' + esc(desdeTxt(D.correosVivo)) +
     '. Los cierres nuevos de Booking se quedan «Esperando el correo». Mira «Ejecuciones» del motor de facturas (cuenta del negocio).</div>');
   const porId = {}; D.reservas.forEach(r => { porId[r.id] = r; });
   D.solapes.forEach(p => {
