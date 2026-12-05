@@ -441,7 +441,7 @@ function renderProximas() {
     ['Mañana', rs.filter(r => r.entrada === man)],
     ['Próximos 7 días', rs.filter(r => r.entrada > man && r.entrada <= sem)],
   ];
-  let h = rs.length ? resumenHoy(rs) + bloqueTareas(rs) : '<div class="vacio-lista"><b>No hay reservas próximas</b>Cuando entre una en Booking, Airbnb o Vrbo aparecerá aquí.</div>';
+  let h = rs.length ? resumenHoy(rs) + bloqueTareas(rs) + '<button class="btn btn-pasar" data-accion="pasar">📲 Pasar entradas y salidas por WhatsApp</button>' : '<div class="vacio-lista"><b>No hay reservas próximas</b>Cuando entre una en Booking, Airbnb o Vrbo aparecerá aquí.</div>';
   grupos.forEach(g => { if (g[1].length) h += '<div class="grupo">' + g[0] + '</div>' + g[1].map(tarjeta).join(''); });
   // Más adelante, por meses: abiertos los de los próximos 30 días; los demás, plegados (se abren con un toque)
   const meses = [], hasta = sumar(hoy, 30).slice(0, 7);
@@ -847,6 +847,71 @@ function abrirDatosBienvenida(volverA) {
     try { D = await api('bienvenida', { datos }); guardar('nv-datos', D); toast('Datos de la bienvenida guardados'); volver(); }
     catch (e) { $('#bd-msg').innerHTML = '<div class="aviso mal">' + esc(msgError(e)) + '</div>'; b.disabled = false; b.textContent = 'Guardar'; }
   };
+}
+
+/* ---------- Pasar las entradas y salidas por WhatsApp (v27) ----------
+ * Un mensaje con quién entra y quién sale cada día de los próximos días, para mandárselo a quien ayuda con los
+ * apartamentos. A quién se manda se elige dentro de WhatsApp: el número no se guarda en la app (el repositorio es público).
+ * Las notas son privadas: solo van si se pide. Respeta el filtro de apartamento de la lista.
+ * Nunca lleva dinero: ni importes ni facturas, y de las notas se quita cada frase que hable de precios o pagos. */
+const DIAS_PASAR = [7, 15, 30];
+const HABLA_DE_DINERO = /\d\s*(€|eur\b|euros?\b|e\b)|€|\$|£|\b(euros?|pag(o|a|an|ar|ad[oa]s?|aron|ara|aran|ue|uen)|cobr\w*|precio\w*|importe\w*|dinero|tarifa\w*|factur\w*|fianza\w*|deposito\w*|reembols\w*|devolucion|devolver|transferencia\w*|bizum|efectivo|abon\w*|adelanto\w*|descuento\w*|gratis|iva|comision\w*)\b/i;   // se mira sin acentos
+/** La nota sin las frases que hablan de dinero ('' si no queda nada) */
+function notaSinDinero(t) {
+  return String(t || '').replace(/([.;!?])\s+/g, '$1\n').split(/\n+/).map(x => x.trim()).filter(x => x && !HABLA_DE_DINERO.test(sinAcentos(x))).join(' / ');
+}
+function mayus(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+function textoPasar(dias, conTel, conNotas) {
+  const hoy = D.hoy, man = sumar(hoy, 1), fin = sumar(hoy, dias - 1);
+  const rs = D.reservas.filter(r => !esCierre(r) && (filtro === 'todos' || r.apt === filtro));
+  const quien = r => r.nombre || (r.plat === 'Booking' && r.numPlat ? 'la reserva de Booking nº ' + r.numPlat : 'el huésped de ' + canal(r));
+  const duda = r => (sinAclarar(r) ? ' (Booking, aún sin confirmar)' : '');
+  const L = ['*Entradas y salidas' + (filtro === 'todos' ? '' : ' · ' + filtro) + '*', 'Del ' + fLarga(hoy) + ' al ' + fLarga(fin) + '.'];
+  let hay = false;
+  for (let d = hoy; d <= fin; d = sumar(d, 1)) {
+    const salen = rs.filter(r => r.salida === d), entran = rs.filter(r => r.entrada === d && !r.dudoso);
+    if (!salen.length && !entran.length) continue;
+    hay = true;
+    L.push('', '*' + (d === hoy ? 'Hoy, ' + fLarga(d) : d === man ? 'Mañana, ' + fLarga(d) : mayus(fLarga(d))) + '*');
+    salen.forEach(r => L.push('🧳 Sale ' + quien(r) + ' ' + aptTxt(r.apt, 1) + duda(r)));
+    entran.forEach(r => {
+      L.push('🔑 Entra ' + quien(r) + (r.pais ? ' (' + r.pais + ')' : '') + ' ' + aptTxt(r.apt, 2) + duda(r));
+      const n = noches(r.entrada, r.salida);
+      L.push('      ' + [r.personas ? personasTxt(r.personas) : '', nTxt(n) + ', hasta el ' + fCorta(r.salida), canal(r)].filter(String).join(' · '));
+      if (conTel && r.tel) L.push('      📞 ' + r.tel);
+      const nota = conNotas ? notaSinDinero(r.notas) : '';
+      if (nota) L.push('      📝 ' + nota);
+    });
+    D.apartamentos.forEach(a => { if (salen.some(r => r.apt === a) && entran.some(r => r.apt === a)) L.push('🔄 Cambio ' + aptTxt(a, 2) + ': sale uno y entra otro el mismo día.'); });
+  }
+  if (!hay) L.push('', 'Estos días no entra ni sale nadie.');
+  return L.join('\n');
+}
+function abrirPasar() {
+  const o = leer('nv-pasar') || {};
+  const dias = DIAS_PASAR.indexOf(o.dias) >= 0 ? o.dias : 15, conTel = o.tel !== false, conNotas = o.notas === true;
+  const txt = textoPasar(dias, conTel, conNotas), enlace = t => 'https://wa.me/?text=' + encodeURIComponent(t);
+  const h = '<h2>📲 Pasar entradas y salidas</h2><div class="hint">Un mensaje con quién entra y quién sale cada día, para mandarlo por WhatsApp a quien os ayuda con los apartamentos' +
+    (filtro === 'todos' ? '' : ' (solo ' + esc(filtro) + ', como en la lista)') + '.</div>' +
+    '<div class="hint">¿Cuántos días?</div><div class="idiomas">' + DIAS_PASAR.map(n => '<button class="chip' + (n === dias ? ' on' : '') + '" data-dias="' + n + '">' + n + ' días</button>').join('') + '</div>' +
+    '<div class="idiomas" style="margin-top:8px"><button class="chip' + (conTel ? ' on' : '') + '" id="ps-tel" aria-pressed="' + conTel + '">📞 Con los teléfonos</button>' +
+    '<button class="chip' + (conNotas ? ' on' : '') + '" id="ps-notas" aria-pressed="' + conNotas + '">📝 Con las notas</button></div>' +
+    (conNotas ? '<div class="hint">Las notas son privadas: mira que no vaya nada que no deba leer. Lo que hable de dinero (precios, pagos) se quita solo.</div>' : '') +
+    '<label class="campo">Puedes cambiar lo que quieras antes de enviarlo<textarea id="ps-texto" rows="14">' + esc(txt) + '</textarea></label>' +
+    '<div class="enlaces"><a class="btn prim" id="ps-wa" target="_blank" rel="noopener" href="' + esc(enlace(txt)) + '">💬 Abrir WhatsApp</a><button class="btn" id="ps-copiar">📋 Copiar</button></div>' +
+    '<div class="hint">En WhatsApp, elige a quién mandárselo y pulsa enviar.</div>' +
+    '<div class="acciones"><button class="btn prim" id="ps-volver">Volver</button></div>';
+  abrirHoja(h);
+  const ta = $('#ps-texto'), cambiar = x => { guardar('nv-pasar', Object.assign({ dias, tel: conTel, notas: conNotas }, x)); abrirPasar(); };
+  ta.oninput = () => { $('#ps-wa').href = enlace(ta.value); };
+  document.querySelectorAll('[data-dias]').forEach(b => { b.onclick = () => cambiar({ dias: Number(b.dataset.dias) }); });
+  $('#ps-tel').onclick = () => cambiar({ tel: !conTel });
+  $('#ps-notas').onclick = () => cambiar({ notas: !conNotas });
+  $('#ps-copiar').onclick = async () => {
+    try { await navigator.clipboard.writeText(ta.value); toast('Copiado: ahora pégalo en WhatsApp'); }
+    catch (e) { ta.focus(); ta.select(); toast('Mantén el dedo sobre el texto y elige «Copiar»'); }
+  };
+  $('#ps-volver').onclick = cerrarHoja;
 }
 
 /* ---------- Dictado por voz (lo transcribe el propio móvil) ---------- */
@@ -1432,6 +1497,8 @@ const TEMAS = [
       d: dDemo(dTarea('🔑 Recibir a María García', 'Vistas a la Catedral', true) + dToast(true)) },
     { t: 'El parte de viajeros', x: 'Es <b>obligatorio</b>: se hace en la web de <b>SES.Hospedajes</b> en las 24 horas siguientes a la entrada.<br>La app <b>no lo hace por ti</b>: solo te lo recuerda hasta que lo marques como hecho.<br>Si se pasa el día, sale un aviso amarillo arriba.',
       d: dDemo(dAviso(false, '📋 Un parte de viajeros sin hacer', 'Son obligatorios en SES.Hospedajes en las 24 h siguientes a la entrada. Cuando esté hecho, márcalo en la reserva.', true)) },
+    { t: 'Pasar las entradas y salidas por WhatsApp', x: 'Debajo del resumen de hoy está el botón «<b>📲 Pasar entradas y salidas por WhatsApp</b>».<br>Prepara un mensaje con quién <b>entra y sale</b> cada día de los próximos 15 días (o 7, o 30), con los teléfonos.<br>Toca «<b>Abrir WhatsApp</b>», elige a la persona y envíalo. Las notas solo van si las añades tú.',
+      d: dDemo(dResumen() + dBtn('📲 Pasar entradas y salidas por WhatsApp', false, true)) },
     { t: 'Días de cambio', x: 'Si en una tarjeta pone «<b>🔄 Día de cambio</b>», ese día sale un huésped y entra otro en el mismo apartamento.',
       d: dDemo(dCard({ p: 'Airbnb', tag: 'Entra mañana', quien: 'María García', extra: '<div class="quien tuto-foco" style="font-size:13px">🔄 Día de cambio: ese día sale otro huésped</div>' })) },
   ] },
@@ -1731,7 +1798,7 @@ document.addEventListener('click', e => {
   const t = e.target;
   if (t.closest('#tuto')) return;   // la ayuda tiene sus propios botones
   const ac = t.closest('[data-accion]');
-  if (ac) { if (ac.dataset.accion === 'recargar') cargar(); else if (ac.dataset.accion === 'calendarios') abrirCalendarios(); else if (ac.dataset.accion === 'tuto') abrirTutorial(ac.dataset.tema); return; }
+  if (ac) { if (ac.dataset.accion === 'recargar') cargar(); else if (ac.dataset.accion === 'calendarios') abrirCalendarios(); else if (ac.dataset.accion === 'tuto') abrirTutorial(ac.dataset.tema); else if (ac.dataset.accion === 'pasar') abrirPasar(); return; }
   if (t.closest('.hoja') && !t.closest('[data-id]') && !t.closest('[data-factura]')) return;
   const tb = t.closest('.tabs button'); if (tb) { tab = tb.dataset.tab; render(); window.scrollTo(0, 0); return; }
   const ch = t.closest('[data-filtro]'); if (ch) { filtro = ch.dataset.filtro; render(); return; }

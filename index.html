@@ -195,8 +195,8 @@ label.campo{display:block;margin:12px 0 0;font-size:14px;font-weight:600;color:v
 .tarea[disabled]{opacity:.7}
 .idiomas{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 0}
 .idiomas .chip{padding:8px 12px}
-#b-texto{min-height:260px;font-size:16px;font-weight:400;line-height:1.45}
-.enlaces #b-wa,.enlaces #b-copiar{flex-basis:100%;padding:14px 8px;font-size:16px}
+#b-texto,#ps-texto{min-height:260px;font-size:16px;font-weight:400;line-height:1.45}
+.enlaces #b-wa,.enlaces #b-copiar,.enlaces #ps-wa,.enlaces #ps-copiar{flex-basis:100%;padding:14px 8px;font-size:16px}
 .cargando{padding:60px 0;text-align:center;color:var(--muted)}
 
 /* PWA */
@@ -305,6 +305,7 @@ label.campo{display:block;margin:12px 0 0;font-size:14px;font-weight:600;color:v
 .tuto-ayuda-fila{display:block;width:100%;margin:0 0 10px;font-size:16px;padding:13px}
 /* v25: frase del día, grupos plegables y tamaño de la letra */
 .resumen{background:var(--card);border:1px solid var(--line);border-left:6px solid var(--accent);border-radius:16px;padding:8px 14px;margin:4px 0 6px;box-shadow:var(--shadow)}
+.btn-pasar{display:block;width:100%;margin:2px 0 10px;padding:13px 12px}
 .resumen p{margin:6px 0;font-size:17px;line-height:1.35}
 .pliegue{margin:0 0 10px}
 .pliegue>summary,.pl-sum{list-style:none;display:flex;align-items:center;gap:10px;min-height:56px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 14px;cursor:pointer;font-weight:700;font-size:17px;box-shadow:var(--shadow)}
@@ -350,6 +351,6 @@ html[data-letra="muygrande"] #vista,html[data-letra="muygrande"] #avisos,html[da
 <div class="velo" id="velo" hidden><div class="hoja" id="hoja" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=26"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>
