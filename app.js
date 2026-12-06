@@ -1017,9 +1017,11 @@ function renderOcupacion() {
 const FACTURAS_DESDE = '2026-12-01';
 const LIMITE_SIMPLIFICADA = 400;
 const PDFS = {};   // PDF ya descargados en esta sesión: id → {pdf, archivo}
-function llevaFactura(r) { return !esCierre(r) && r.salida > FACTURAS_DESDE && r.salida <= D.hoy; }
+// Reserva externa (conocidos, familia…): no lleva factura, salvo que ya se le hiciera
+function externaSinFactura(r) { return r.marca === 'externa' && !r.factura; }
+function llevaFactura(r) { return !esCierre(r) && !externaSinFactura(r) && r.salida > FACTURAS_DESDE && r.salida <= D.hoy; }
 /* v25: el importe se puede apuntar antes. Se pide en las estancias con IVA sin factura; «falta» desde 3 días antes de entrar */
-function pideImporte(r) { return !esCierre(r) && !sinAclarar(r) && r.salida > FACTURAS_DESDE && !r.factura; }
+function pideImporte(r) { return !esCierre(r) && !sinAclarar(r) && r.marca !== 'externa' && r.salida > FACTURAS_DESDE && !r.factura; }
 function faltaImporte(r) { return pideImporte(r) && !r.importe && r.entrada <= sumar(D.hoy, 3) && r.salida >= D.hoy; }
 function personasTxt(n) { return n + (Number(n) === 1 ? ' persona' : ' personas'); }
 const BOOKING_EXTRANET = 'https://admin.booking.com/';
@@ -1578,7 +1580,7 @@ const TEMAS = [
     { t: '¿Por qué hay que hacer facturas?', x: 'Desde el <b>1 de diciembre de 2026</b>, las estancias de 30 noches o menos llevan <b>IVA del 10 %</b>, y a cada huésped hay que darle su factura.<br>La buena noticia: <b>la app lo hace casi todo</b>. Tú solo revisas el importe, tocas un botón y la mandas.',
       d: dDemo('<div class="tuto-grande">🧾</div><div class="tuto-centro">Una estancia = <b>una factura</b></div>') },
     { t: 'Lo que la app hace sola', x: '<ul class="tuto-lista"><li>Pone el <b>número</b> de cada factura, seguido y sin saltos.</li><li><b>Calcula el IVA</b>: no tienes que hacer cuentas.</li><li>Hace el <b>PDF</b>.</li><li>La <b>apunta en el libro de facturas</b> y la guarda. No tienes que guardar papeles.</li><li>Te <b>recuerda</b> en el email de la mañana las que faltan.</li></ul>' },
-    { t: '¿Cuándo hay que hacerla?', x: 'Cuando termina una estancia (el día que se van), aparece sola en la pestaña <b>Facturas</b>, en «<b>Por hacer</b>».<br>Las fechas cerradas a mano y las reservas canceladas <b>no salen</b>: no llevan factura.',
+    { t: '¿Cuándo hay que hacerla?', x: 'Cuando termina una estancia (el día que se van), aparece sola en la pestaña <b>Facturas</b>, en «<b>Por hacer</b>».<br>Las fechas cerradas a mano, las <b>reservas externas</b> (conocidos, familia…) y las reservas canceladas <b>no salen</b>: no llevan factura.',
       d: dDemo(dTabs('Facturas', 'Facturas')) },
     { t: 'La pestaña Facturas', x: 'Tiene tres grupos:<br><b>Por hacer</b>: falta hacer la factura.<br><b>Por enviar</b>: está hecha pero falta mandarla al huésped.<br><b>Enviadas</b>: ya está todo.<br>Arriba sale el IVA del trimestre: es solo para que lo sepas, no tienes que hacer nada con él.',
       d: dDemo(dAviso(false, 'IVA de este trimestre (octubre–diciembre)', '46,36 € de IVA en 2 facturas (510,00 € cobrados)') + dGrupo('<span class="tuto-foco">Por hacer</span>') +
