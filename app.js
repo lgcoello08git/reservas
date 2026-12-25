@@ -199,7 +199,7 @@ function pantallaCodigo(email) {
   $('#l-entrar').onclick = entrar;
   $('#l-codigo').oninput = e => { if (e.target.value.replace(/\D/g, '').length === 6) entrar(); };
 }
-function salirLocal() { const email = SES && SES.email; SES = null; D = null; REG = null; borrarSesion(); borrar('nv-datos'); borrar('nv-gastos'); GASTOS = null; facSub = 'huespedes'; cerrarHoja(); pantallaEntrar(email); }
+function salirLocal() { if (window.caches) caches.delete('nv-compartido'); const email = SES && SES.email; SES = null; D = null; REG = null; borrarSesion(); borrar('nv-datos'); borrar('nv-gastos'); GASTOS = null; facSub = 'huespedes'; cerrarHoja(); pantallaEntrar(email); }
 
 function nombreDispositivo() {
   const ua = navigator.userAgent || '';
@@ -1070,8 +1070,8 @@ function renderFacturas() {
 }
 
 /* ---------- Gastos (v30) ----------
- * Compras, arreglos, luz, comisiones… Se hace la foto de la factura (es lo único obligatorio) y el resto se puede completar
- * después. Todo va al motor de facturas: la foto a Drive y los datos a «Gastos (recibidas)» y «Resumen gastos» del libro.
+ * Compras, arreglos, luz, comisiones… Con la foto, con el PDF (elegido o compartido desde el correo, v31) o a mano, y el
+ * resto se puede completar después. Con foto o PDF no hay nada más obligatorio; sin ellos, el total y la tienda. Todo va al motor de facturas: la foto a Drive y los datos a «Gastos (recibidas)» y «Resumen gastos» del libro.
  * No tiene nada que ver con las facturas de los huéspedes: esas siguen igual, en «A huéspedes». */
 let facSub = 'huespedes', GASTOS = null, gastosPidiendo = false, gastosMal = '';
 const TIPOS_GASTO = ['Compra', 'Arreglo', 'Luz, agua, internet', 'Limpieza', 'Muebles', 'Comunidad, seguro, IBI', 'Comisión', 'Otro'];
@@ -1098,13 +1098,13 @@ function verGastos(sub) { facSub = sub; if (sub === 'gastos') { if (!GASTOS) GAS
 function tarjetaGasto(g) {
   const f = g.fecha || g.apuntado, mal = g.falta.length > 0;
   const datos = [f ? fDia(f) : '', g.apt ? nombreCorto(g.apt) : '', mal ? 'falta ' + g.falta.slice(0, 2).join(' y ') + (g.falta.length > 2 ? '…' : '')
-    : g.isp ? 'comisión de otro país' : g.doc === 'Tique' ? 'tique: no descuenta IVA' : g.ded ? 'IVA ' + eur(g.cuota) : 'sin IVA que descontar', g.mano ? 'escrito en el libro' : ''];
+    : g.isp ? 'comisión de otro país' : g.doc === 'Tique' ? 'tique: no descuenta IVA' : g.ded ? 'IVA ' + eur(g.cuota) : 'sin IVA que descontar', g.mano ? 'escrito en el libro' : g.foto ? '' : 'sin foto'];
   return '<button class="card ' + (mal ? 'p-Smartbox' : g.ded ? 'p-Directa' : 'p-Bloqueo') + '"' + (g.mano ? ' disabled' : ' data-gasto="' + esc(g.id) + '"') + '><div class="card-top"><span class="apt">' + esc(g.proveedor || g.que || 'Gasto') + '</span>' +
     '<span class="tags"><span class="tag' + (mal ? ' nueva' : '') + '">' + (mal ? 'Completar' : '✅ Bien') + '</span></span></div>' +
     '<div class="fechas">' + (g.total ? eur(g.total) : 'Sin importe') + '</div><div class="quien">' + esc(datos.filter(String).join(' · ')) + '</div></button>';
 }
 function renderGastos() {
-  let h = selFacturas() + '<button class="btn prim btn-gasto" data-accion="gasto-nuevo">📷 Añadir un gasto</button>' +
+  let h = selFacturas() + '<button class="btn prim btn-gasto" data-accion="gasto-nuevo">➕ Añadir un gasto</button>' +
     '<button class="btn tuto-ayuda-fila" data-accion="tuto" data-tema="gastos">❓ ¿Cómo se apuntan los gastos?</button>';
   if (gastosMal) h += '<div class="aviso mal"><b>No se han podido leer los gastos</b>' + esc(gastosMal) + '<button class="btn" style="margin-top:8px;width:100%" data-accion="gastos-leer">Probar otra vez</button></div>';
   if (!GASTOS) { $('#vista').innerHTML = h + (gastosMal ? '' : '<div class="cargando">Cargando gastos…</div>'); return; }
@@ -1118,7 +1118,7 @@ function renderGastos() {
   const l = GASTOS.filter(g => filtro === 'todos' || g.apt === filtro || g.apt === 'Los dos' || !g.apt);
   [['Faltan datos', l.filter(g => g.falta.length)], ['Completos', l.filter(g => !g.falta.length).slice(0, 100)]]
     .forEach(g => { if (g[1].length) h += '<div class="grupo">' + g[0] + '</div>' + g[1].map(tarjetaGasto).join(''); });
-  if (!l.length) h += '<div class="vacio-lista"><b>Todavía no hay gastos</b>Cuando compres algo para los apartamentos, pide factura con tu nombre y DNI, hazle una foto y guárdala aquí.</div>';
+  if (!l.length) h += '<div class="vacio-lista"><b>Todavía no hay gastos</b>Cuando compres algo para los apartamentos, pide factura con tu nombre y DNI y apúntala aquí: con una foto, con el PDF o a mano.</div>';
   $('#vista').innerHTML = h;
 }
 
@@ -1142,19 +1142,19 @@ function eligeGasto(campo, ops, v) { return '<div class="seg seg3" data-elige="'
 const APTS_GASTO = () => D.apartamentos.map(a => [a, nombreCorto(a)]).concat([['Los dos', 'Los dos']]);
 
 /* La ficha: nueva (foto, total, tienda, apartamento y qué es) o ya apuntada (lo que pide Hacienda, y lo anterior plegado) */
-function abrirGasto(id, recien) {
+function abrirGasto(id, recien, compartido) {
   const g = id ? (GASTOS || []).find(x => x.id === id) : { id: nuevoIdGasto(), falta: [], apt: '', que: '', total: 0, proveedor: '', nif: '', num: '', iva: '', doc: '', fecha: '', notas: '', cuota: 0 };
   if (!g) return;
   const nuevo = !id, e = { apt: g.apt || (filtro === 'todos' ? '' : filtro), que: g.que, doc: g.doc, iva: g.iva };
-  let foto = null, cambiado = false, avisado = false, seguro = false;
+  let foto = compartido || null, cambiado = !!compartido, avisado = false, seguro = false;
   const basicos = '<label class="campo">Cuánto has pagado (total)<input id="g-total" inputmode="decimal" autocomplete="off" placeholder="Ej.: 36,30" value="' + esc(g.total ? g.total.toFixed(2).replace('.', ',') : '') + '"></label>' +
     '<label class="campo">Tienda o empresa<input id="g-prov" autocomplete="off" maxlength="80" list="g-provs" value="' + esc(g.proveedor) + '"></label>' +
     '<datalist id="g-provs">' + Array.from(new Set((GASTOS || []).map(x => x.proveedor).filter(Boolean))).map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' +
     '<div class="campo-t">¿Para qué apartamento?</div>' + eligeGasto('apt', APTS_GASTO(), e.apt) +
     '<div class="campo-t">¿Qué es?</div>' + eligeGasto('que', TIPOS_GASTO.map(x => [x, x === 'Comisión' ? 'Comisión (Booking, Airbnb…)' : x]), e.que);
-  let h = '<h2>' + (nuevo ? '📷 Añadir un gasto' : esc(g.proveedor || 'Gasto') + (g.total ? ' · ' + eur(g.total) : '')) + '</h2>' +
-    '<div class="hint">' + (nuevo ? 'Primero la foto. Es lo único obligatorio: lo demás se puede completar luego.' : recien ? '✅ Guardado. Si tienes la factura a mano, copia estos datos. Si no, déjalo para luego.' : g.falta.length ? 'Falta ' + esc(g.falta.join(', ')) + '. Cópialo de la factura.' : 'Está completo.') + '</div>' +
-    '<div id="g-foto"></div><input type="file" id="g-cam" accept="image/*" capture="environment" hidden><input type="file" id="g-arch" accept="image/*,application/pdf" hidden>';
+  let h = '<h2>' + (nuevo ? '➕ Añadir un gasto' : esc(g.proveedor || 'Gasto') + (g.total ? ' · ' + eur(g.total) : '')) + '</h2>' +
+    '<div class="hint">' + (nuevo ? compartido ? 'La factura del correo ya está puesta. Escribe lo que sepas y guarda.' : 'Con foto, con el PDF o a mano. Lo que falte se puede completar luego.' : recien ? '✅ Guardado. Si tienes la factura a mano, copia estos datos. Si no, déjalo para luego.' : g.falta.length ? 'Falta ' + esc(g.falta.join(', ')) + '. Cópialo de la factura.' : 'Está completo.') + '</div>' +
+    '<div id="g-foto"></div><input type="file" id="g-cam" accept="image/*" capture="environment" hidden><input type="file" id="g-pdf" accept="application/pdf,.pdf" hidden><input type="file" id="g-arch" accept="image/*" hidden>';
   if (nuevo) h += basicos;
   else h += '<div class="campo-t">¿Lleva el nombre y el DNI del titular?</div>' + eligeGasto('doc', [['Factura', '✅ Sí, es factura'], ['Tique', '🧻 No, es un tique']], e.doc) +
     '<div class="hint" id="g-h-doc"></div>' +
@@ -1172,14 +1172,18 @@ function abrirGasto(id, recien) {
   abrirHoja(h);
   const err = x => { $('#g-msg').innerHTML = '<div class="aviso mal">' + esc(msgError(x)) + '</div>'; $('#g-msg').scrollIntoView({ block: 'center' }); };
   const val = q => { const x = $(q); return x ? x.value.trim() : ''; };
+  const elegir = pista => '<div class="g-elige"><button type="button" class="btn prim" id="g-b-cam">📷 Hacer la foto</button><button type="button" class="btn" id="g-b-pdf">📄 Subir un PDF (del correo)</button><button type="button" class="btn" id="g-b-arch">🖼️ Elegir una foto</button></div>' + (!pista ? '' :
+    '<div class="hint">¿No tienes foto ni PDF? Escribe los datos aquí debajo y guarda.</div>');
+  const sinFoto = '<div class="hint">Está apuntado sin foto. Guarda bien la factura: si Hacienda la pide, hay que enseñarla.</div><div class="g-elige"><button type="button" class="btn" id="g-otra">📎 Añadir la foto o el PDF</button></div>';
+  const botones = () => [['cam', 'cam'], ['pdf', 'pdf'], ['arch', 'arch']].forEach(x => { $('#g-b-' + x[0]).onclick = () => $('#g-' + x[1]).click(); });
   const pintarFoto = () => {
     const c = $('#g-foto'), hay = foto || g.foto;
     c.innerHTML = hay
       ? '<div class="g-foto">' + (foto && foto.mime !== 'application/pdf' ? '<img alt="" src="data:' + foto.mime + ';base64,' + foto.b64 + '">' : '<span class="g-doc">' + (foto ? '📄' : '🧾') + '</span>') +
         '<div><b>✅ ' + (foto ? (foto.mime === 'application/pdf' ? 'PDF elegido' : 'Foto hecha') : 'La factura está guardada') + '</b><div class="enlaces">' + (foto ? '' : '<button type="button" class="btn" id="g-ver">👁️ Verla</button>') + '<button type="button" class="btn" id="g-otra">Cambiarla</button></div></div></div>'
-      : '<div class="g-elige"><button type="button" class="btn prim" id="g-b-cam">📷 Hacer la foto</button><button type="button" class="btn" id="g-b-arch">🖼️ Elegir una foto o un PDF</button></div>';
-    if ($('#g-b-cam')) { $('#g-b-cam').onclick = () => $('#g-cam').click(); $('#g-b-arch').onclick = () => $('#g-arch').click(); }
-    if ($('#g-otra')) $('#g-otra').onclick = () => { c.innerHTML = '<div class="g-elige"><button type="button" class="btn prim" id="g-b-cam">📷 Hacer la foto</button><button type="button" class="btn" id="g-b-arch">🖼️ Elegir una foto o un PDF</button></div>'; $('#g-b-cam').onclick = () => $('#g-cam').click(); $('#g-b-arch').onclick = () => $('#g-arch').click(); };
+      : nuevo ? elegir(true) : sinFoto;
+    if ($('#g-b-cam')) botones();
+    if ($('#g-otra')) $('#g-otra').onclick = () => { c.innerHTML = elegir(false); botones(); };
     if ($('#g-ver')) $('#g-ver').onclick = () => verFotoGasto(g);
   };
   const elegido = async ev => {
@@ -1188,7 +1192,7 @@ function abrirGasto(id, recien) {
     $('#g-msg').innerHTML = '';
     try { foto = await prepararArchivo(f); cambiado = true; if ($('#g-foto')) pintarFoto(); } catch (x) { if ($('#g-msg')) err(x); }
   };
-  $('#g-cam').onchange = elegido; $('#g-arch').onchange = elegido;
+  $('#g-cam').onchange = elegido; $('#g-pdf').onchange = elegido; $('#g-arch').onchange = elegido;
   pintarFoto();
   const ver = () => {
     if (nuevo) return;
@@ -1210,9 +1214,9 @@ function abrirGasto(id, recien) {
   if (!nuevo && !g.nif) { const c = conocida(); if (c) $('#g-nif').value = c.nif; }
   ver();
   $('#g-guardar').onclick = async () => {
-    if (nuevo && !foto) { err(new Error('Falta la foto de la factura.')); return; }
     const total = numEs(val('#g-total')), cuota = numEs(val('#g-cuota'));
     if (isNaN(total)) { err(new Error('El total no parece válido. Escríbelo así: 36,30')); return; }
+    if (nuevo && !foto && (!total || !val('#g-prov'))) { err(new Error('Sin foto ni PDF, escribe al menos el total y la tienda.')); return; }
     if (isNaN(cuota)) { err(new Error('El IVA no parece válido. Escríbelo así: 4,85')); return; }
     const d = { id: g.id, nuevo, total, proveedor: val('#g-prov'), apt: e.apt, que: e.que };
     if (nuevo) { const c = conocida(); if (c) d.nif = c.nif; }
@@ -1240,6 +1244,25 @@ function abrirGasto(id, recien) {
     try { ponerGastos((await api('gastoBorrar', { id: g.id })).gastos); render(); cerrarHoja(); toast('Gasto borrado'); }
     catch (x) { err(x); b.disabled = false; seguro = false; b.textContent = '🗑️ Borrar este gasto'; }
   };
+}
+/* Una factura compartida desde el correo u otra app (Compartir → Reservas): el service worker la deja en «nv-compartido» y
+ * aquí se recoge, una sola vez, y se abre el gasto nuevo con ella puesta. Si no hay sesión, espera a que se entre (un día). */
+let recogiendo = false;
+async function recogerCompartido() {
+  if (recogiendo || !window.caches || !SES || !D || !$('#velo').hidden || tuto) return;
+  recogiendo = true;
+  try {
+    const r = await caches.match('./compartido', { cacheName: 'nv-compartido' });
+    if (!r) return;
+    const b = await r.blob(), nombre = decodeURIComponent(r.headers.get('x-nombre') || ''), cuando = Number(r.headers.get('x-cuando')), otros = Number(r.headers.get('x-otros'));
+    await caches.delete('nv-compartido');
+    if (Date.now() - cuando > 864e5) return;
+    if (!b.size) throw new Error('No se ha podido leer la factura compartida. Descárgala y usa «Subir un PDF».');
+    const f = await prepararArchivo(new File([b], nombre, { type: b.type }));
+    tab = 'facturas'; verGastos('gastos'); abrirGasto(null, false, f);
+    if (otros) toast('Has compartido varias: se ha cogido la primera. Comparte las demás de una en una');
+  } catch (e) { toast(msgError(e)); }
+  finally { recogiendo = false; }
 }
 /* La foto se ve encima de la ficha, para poder copiar los datos sin perder lo escrito. El PDF se abre con el visor del móvil. */
 async function verFotoGasto(g) {
@@ -1800,16 +1823,18 @@ const TEMAS = [
     { t: '¿Lo practicamos?', x: 'Puedes hacer una <b>factura de mentira</b>, entera, las veces que quieras.<br>No cuenta, no gasta número y <b>no se envía nada</b> a nadie.',
       practica: true },
   ] },
-  { id: 'gastos', ico: '🛒', t: 'Apuntar los gastos', sub: 'Compras, arreglos, luz… con una foto', pasos: [
-    { t: '¿Para qué sirve?', x: 'El IVA de lo que compras <b>para los apartamentos</b> se descuenta del que hay que pagar a Hacienda. Y esos gastos también cuentan en la renta.<br>Para eso hay que guardar las <b>facturas</b>. Aquí se hace con una foto.',
-      d: dDemo('<div class="tuto-grande">🛒</div><div class="tuto-centro">Compras → foto → <b>guardado</b></div>') },
+  { id: 'gastos', ico: '🛒', t: 'Apuntar los gastos', sub: 'Compras, arreglos, luz… con foto, PDF o a mano', pasos: [
+    { t: '¿Para qué sirve?', x: 'El IVA de lo que compras <b>para los apartamentos</b> se descuenta del que hay que pagar a Hacienda. Y esos gastos también cuentan en la renta.<br>Para eso hay que guardar las <b>facturas</b>. Aquí se apuntan con una foto, con el PDF o a mano.',
+      d: dDemo('<div class="tuto-grande">🛒</div><div class="tuto-centro">Compras → foto o PDF → <b>guardado</b></div>') },
     { t: 'En la tienda, pide factura', x: 'Un tique <b>no sirve</b> para descontar el IVA. Di: «<b>¿Me hace factura?</b>» y da tu <b>nombre, DNI y domicilio</b>.<br>Solo valen los gastos de los apartamentos, no los de casa.',
       d: dDemo('<div class="tuto-grande">🧾</div><div class="tuto-centro">Factura con tu nombre y DNI: <b>sí</b><br>Tique: <b>no descuenta IVA</b></div>') },
-    { t: 'Paso 1: ve a Gastos', x: 'Toca la pestaña <b>Facturas</b> y, arriba, «<b>🛒 Gastos</b>». Luego toca «<b>📷 Añadir un gasto</b>».',
-      d: dDemo(dTabs('Facturas', 'Facturas') + '<div class="seg"><span class="segb">🧾 A huéspedes</span><span class="segb on tuto-foco">🛒 Gastos</span></div>' + '<div style="margin-top:10px;display:flex">' + dBtn('📷 Añadir un gasto', true, true) + '</div>') },
-    { t: 'Paso 2: la foto', x: 'Toca «<b>📷 Hacer la foto</b>». Pon la factura en una mesa, con luz, y que <b>se lea entera</b>.<br>Si te la han mandado por correo, usa «<b>Elegir una foto o un PDF</b>».<br>La foto es <b>lo único obligatorio</b>.',
-      d: dDemo(dFicha('<h2>📷 Añadir un gasto</h2><div class="g-elige">' + dBtn('📷 Hacer la foto', true, true) + dBtn('🖼️ Elegir una foto o un PDF') + '</div>')) },
-    { t: 'Paso 3: lo básico', x: 'Escribe cuánto has pagado y la tienda, y toca para qué apartamento y qué es. Luego, <b>Guardar</b>.<br>Si tienes prisa, guarda solo la foto.',
+    { t: 'Paso 1: ve a Gastos', x: 'Toca la pestaña <b>Facturas</b> y, arriba, «<b>🛒 Gastos</b>». Luego toca «<b>➕ Añadir un gasto</b>».',
+      d: dDemo(dTabs('Facturas', 'Facturas') + '<div class="seg"><span class="segb">🧾 A huéspedes</span><span class="segb on tuto-foco">🛒 Gastos</span></div>' + '<div style="margin-top:10px;display:flex">' + dBtn('➕ Añadir un gasto', true, true) + '</div>') },
+    { t: 'Paso 2: la foto', x: 'Toca «<b>📷 Hacer la foto</b>». Pon la factura en una mesa, con luz, y que <b>se lea entera</b>.<br>¿No tienes foto? <b>No pasa nada</b>: escribe el total y la tienda y guarda. La foto se puede añadir otro día.',
+      d: dDemo(dFicha('<h2>➕ Añadir un gasto</h2><div class="g-elige">' + dBtn('📷 Hacer la foto', true, true) + dBtn('📄 Subir un PDF (del correo)') + '</div>')) },
+    { t: 'Si la factura llega por correo', x: 'Abre el <b>PDF</b> en el correo, toca <b>Compartir</b> (a veces está en los tres puntos «⋮», «Enviar archivo») y elige «<b>Reservas</b>». Se abre la app con la factura ya puesta.<br>Si no te sale «Reservas»: descarga el PDF y, en la app, toca «<b>📄 Subir un PDF</b>».',
+      d: dDemo('<div class="tuto-grande">📧 → 📄</div><div class="tuto-centro">Abrir el PDF → <b>Compartir</b> → <b>Reservas</b></div>') },
+    { t: 'Paso 3: lo básico', x: 'Escribe cuánto has pagado y la tienda, y toca para qué apartamento y qué es. Luego, <b>Guardar</b>.<br>Con la foto o el PDF puestos, puedes guardar sin escribir nada.',
       d: dDemo(dFicha(dCampo('Cuánto has pagado (total)', '36,30', true) + dCampo('Tienda o empresa', 'Ferretería') + '<div class="acciones">' + dBtn('Guardar', true) + '</div>')) },
     { t: 'Paso 4: completar los datos', x: 'Copia de la factura la <b>fecha</b>, el <b>NIF de la tienda</b> (no el tuyo), el <b>nº de factura</b> y el <b>IVA</b>. Las cuentas las hace la app.<br>Si no puedes ahora, toca «<b>Luego</b>»: se queda en «<b>Faltan datos</b>» y lo completáis cuando queráis.',
       d: dDemo(dFicha(dCampo('NIF o CIF de la tienda', 'B12345678', true) + dCampo('Nº de factura', 'F-1024') + '<div class="seg"><span class="segb on">21 %</span><span class="segb">10 %</span><span class="segb">4 %</span></div><div class="hint">De 36,30 €, son 6,30 € de IVA.</div>')) },
@@ -2057,10 +2082,10 @@ $('#btnAyuda').onclick = () => abrirTutorial();
 function iniciar() {
   if (!SES) { pantallaEntrar(''); return; }
   const copia = leer('nv-datos');
-  if (copia) { D = copia; render(); } else $('#vista').innerHTML = '<div class="cargando">Cargando reservas…</div>';
-  cargar();
+  if (copia) { D = copia; render(); recogerCompartido(); } else $('#vista').innerHTML = '<div class="cargando">Cargando reservas…</div>';
+  cargar().then(recogerCompartido);
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && SES && $('#velo').hidden) cargar(true); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && SES && $('#velo').hidden) cargar(true).then(recogerCompartido); });
 setInterval(() => { if (!document.hidden && SES && $('#velo').hidden) cargar(true); }, 5 * 60 * 1000);
 setInterval(() => { if (D && SES && $('#velo').hidden) render(); }, 60 * 1000);
 (async () => {
