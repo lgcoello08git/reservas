@@ -199,7 +199,7 @@ function pantallaCodigo(email) {
   $('#l-entrar').onclick = entrar;
   $('#l-codigo').oninput = e => { if (e.target.value.replace(/\D/g, '').length === 6) entrar(); };
 }
-function salirLocal() { const email = SES && SES.email; SES = null; D = null; REG = null; borrarSesion(); borrar('nv-datos'); cerrarHoja(); pantallaEntrar(email); }
+function salirLocal() { const email = SES && SES.email; SES = null; D = null; REG = null; borrarSesion(); borrar('nv-datos'); borrar('nv-gastos'); GASTOS = null; facSub = 'huespedes'; cerrarHoja(); pantallaEntrar(email); }
 
 function nombreDispositivo() {
   const ua = navigator.userAgent || '';
@@ -249,7 +249,7 @@ function render() {
   if (ch.indexOf(filtro) < 0) filtro = 'todos';
   $('#chips').innerHTML = ch.map(a => '<button class="chip' + (a === filtro ? ' on' : '') + '" data-filtro="' + esc(a) + '">' + (a === 'todos' ? 'Los dos' : esc(a)) + '</button>').join('');
   $('#buscador').hidden = tab !== 'proximas';
-  if (tab === 'proximas') renderProximas(); else if (tab === 'ocupacion') renderOcupacion(); else if (tab === 'facturas') renderFacturas(); else renderCalendario();
+  if (tab === 'proximas') renderProximas(); else if (tab === 'ocupacion') renderOcupacion(); else if (tab === 'facturas') { if (facSub === 'gastos') renderGastos(); else renderFacturas(); } else renderCalendario();
   ofrecerTutorial();
 }
 
@@ -1052,7 +1052,7 @@ function renderFacturas() {
     (r.rectifs || []).forEach(x => { if (x.f && trimestre(x.f) === t) delTrim.push([Number(x.c || 0), Number(x.t || 0)]); });
   });
   const cuota = delTrim.reduce((s, x) => s + x[0], 0), total = delTrim.reduce((s, x) => s + x[1], 0);
-  let h = '<button class="btn tuto-ayuda-fila" data-accion="tuto" data-tema="facturas">❓ ¿Cómo se hacen las facturas?</button>' +
+  let h = selFacturas() + '<button class="btn tuto-ayuda-fila" data-accion="tuto" data-tema="facturas">❓ ¿Cómo se hacen las facturas?</button>' +
     '<div class="aviso" style="background:var(--card);border-left-color:var(--accent)"><b>IVA de este trimestre (' + NOMBRE_TRIM[t.slice(-1)] + ')</b>' +
     eur(cuota) + ' de IVA en ' + delTrim.length + (delTrim.length === 1 ? ' factura' : ' facturas') + ' (' + eur(total) + ' cobrados)' +
     '<div class="hint" style="margin-bottom:0">El IVA de las comisiones y los gastos se resta en el libro de facturas, en «Resumen IVA».</div></div>';
@@ -1067,6 +1067,196 @@ function renderFacturas() {
     : 'Cuando termine una estancia, aparecerá aquí para hacer y enviar su factura.') + '</div>';
   $('#vista').innerHTML = h;
   ajustarNombres();
+}
+
+/* ---------- Gastos (v30) ----------
+ * Compras, arreglos, luz, comisiones… Se hace la foto de la factura (es lo único obligatorio) y el resto se puede completar
+ * después. Todo va al motor de facturas: la foto a Drive y los datos a «Gastos (recibidas)» y «Resumen gastos» del libro.
+ * No tiene nada que ver con las facturas de los huéspedes: esas siguen igual, en «A huéspedes». */
+let facSub = 'huespedes', GASTOS = null, gastosPidiendo = false, gastosMal = '';
+const TIPOS_GASTO = ['Compra', 'Arreglo', 'Luz, agua, internet', 'Limpieza', 'Muebles', 'Comunidad, seguro, IBI', 'Comisión', 'Otro'];
+const FOTOS_GASTO = {};      // fotos ya vistas en esta sesión: id → {archivo, mime, nombre}
+const MAX_PDF = 10 * 1024 * 1024;
+function selFacturas() {
+  return '<div class="seg sel-fac"><button data-facsub="huespedes" class="' + (facSub === 'huespedes' ? 'on' : '') + '">🧾 A huéspedes</button>' +
+    '<button data-facsub="gastos" class="' + (facSub === 'gastos' ? 'on' : '') + '">🛒 Gastos</button></div>';
+}
+function limite303(t) { const a = Number(t.slice(0, 4)), q = Number(t.slice(-1)); return q === 4 ? (a + 1) + '-01-30' : a + '-' + ['04', '07', '10'][q - 1] + '-20'; }
+function trimAnterior(t) { const a = Number(t.slice(0, 4)), q = Number(t.slice(-1)); return q === 1 ? (a - 1) + '-T4' : a + '-T' + (q - 1); }
+function trimNombre(t) { return NOMBRE_TRIM[t.slice(-1)] + (t.slice(0, 4) === D.hoy.slice(0, 4) ? '' : ' de ' + t.slice(0, 4)); }
+function ponerGastos(l) { GASTOS = l; gastosMal = ''; guardar('nv-gastos', l); }
+async function pedirGastos() {
+  if (gastosPidiendo) return;
+  gastosPidiendo = true;
+  try { ponerGastos((await api('gastos')).gastos || []); }
+  catch (e) { if (!SES) return; gastosMal = msgError(e); }
+  finally { gastosPidiendo = false; }
+  if (tab === 'facturas' && facSub === 'gastos') render();
+}
+function verGastos(sub) { facSub = sub; if (sub === 'gastos') { if (!GASTOS) GASTOS = leer('nv-gastos'); gastosMal = ''; pedirGastos(); } render(); window.scrollTo(0, 0); }
+
+function tarjetaGasto(g) {
+  const f = g.fecha || g.apuntado, mal = g.falta.length > 0;
+  const datos = [f ? fDia(f) : '', g.apt ? nombreCorto(g.apt) : '', mal ? 'falta ' + g.falta.slice(0, 2).join(' y ') + (g.falta.length > 2 ? '…' : '')
+    : g.isp ? 'comisión de otro país' : g.doc === 'Tique' ? 'tique: no descuenta IVA' : g.ded ? 'IVA ' + eur(g.cuota) : 'sin IVA que descontar', g.mano ? 'escrito en el libro' : ''];
+  return '<button class="card ' + (mal ? 'p-Smartbox' : g.ded ? 'p-Directa' : 'p-Bloqueo') + '"' + (g.mano ? ' disabled' : ' data-gasto="' + esc(g.id) + '"') + '><div class="card-top"><span class="apt">' + esc(g.proveedor || g.que || 'Gasto') + '</span>' +
+    '<span class="tags"><span class="tag' + (mal ? ' nueva' : '') + '">' + (mal ? 'Completar' : '✅ Bien') + '</span></span></div>' +
+    '<div class="fechas">' + (g.total ? eur(g.total) : 'Sin importe') + '</div><div class="quien">' + esc(datos.filter(String).join(' · ')) + '</div></button>';
+}
+function renderGastos() {
+  let h = selFacturas() + '<button class="btn prim btn-gasto" data-accion="gasto-nuevo">📷 Añadir un gasto</button>' +
+    '<button class="btn tuto-ayuda-fila" data-accion="tuto" data-tema="gastos">❓ ¿Cómo se apuntan los gastos?</button>';
+  if (gastosMal) h += '<div class="aviso mal"><b>No se han podido leer los gastos</b>' + esc(gastosMal) + '<button class="btn" style="margin-top:8px;width:100%" data-accion="gastos-leer">Probar otra vez</button></div>';
+  if (!GASTOS) { $('#vista').innerHTML = h + (gastosMal ? '' : '<div class="cargando">Cargando gastos…</div>'); return; }
+  const t = trimestre(D.hoy), ant = trimAnterior(t);
+  // El trimestre pasado también se enseña mientras quede plazo para presentar su IVA
+  const lineas = (limite303(ant) >= D.hoy && ant >= trimestre(FACTURAS_DESDE) ? [ant] : []).concat(t).map(q => {
+    const l = GASTOS.filter(g => g.trim === q), iva = l.reduce((s, g) => s + (g.ded && !g.isp ? g.cuota : 0), 0);
+    return '<div><b style="display:inline">' + esc(mayus(trimNombre(q))) + ':</b> ' + l.length + (l.length === 1 ? ' gasto' : ' gastos') + ' · ' + eur(iva) + ' de IVA para descontar</div>';
+  });
+  h += '<div class="aviso" style="background:var(--card);border-left-color:var(--accent)">' + lineas.join('') + '</div>';
+  const l = GASTOS.filter(g => filtro === 'todos' || g.apt === filtro || g.apt === 'Los dos' || !g.apt);
+  [['Faltan datos', l.filter(g => g.falta.length)], ['Completos', l.filter(g => !g.falta.length).slice(0, 100)]]
+    .forEach(g => { if (g[1].length) h += '<div class="grupo">' + g[0] + '</div>' + g[1].map(tarjetaGasto).join(''); });
+  if (!l.length) h += '<div class="vacio-lista"><b>Todavía no hay gastos</b>Cuando compres algo para los apartamentos, pide factura con tu nombre y DNI, hazle una foto y guárdala aquí.</div>';
+  $('#vista').innerHTML = h;
+}
+
+/* Foto o PDF elegidos en el móvil → base64. Las fotos se reducen (se leen igual y se mandan antes). */
+function leerArchivo(f) { return new Promise((si, no) => { const r = new FileReader(); r.onload = () => si(String(r.result)); r.onerror = () => no(new Error('No se ha podido leer el archivo.')); r.readAsDataURL(f); }); }
+async function prepararArchivo(f) {
+  if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '')) {
+    if (f.size > MAX_PDF) throw new Error('El PDF es demasiado grande (máximo 10 MB).');
+    return { mime: 'application/pdf', b64: (await leerArchivo(f)).split(',')[1] };
+  }
+  const url = await leerArchivo(f), im = new Image();
+  await new Promise((si, no) => { im.onload = si; im.onerror = () => no(new Error('Ese archivo no es una foto ni un PDF.')); im.src = url; });
+  const k = Math.min(1, 2000 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+  return { mime: 'image/jpeg', b64: c.toDataURL('image/jpeg', 0.82).split(',')[1] };
+}
+function nuevoIdGasto() { const a = new Uint8Array(12); crypto.getRandomValues(a); return 'g' + Array.from(a).map(x => x.toString(16).padStart(2, '0')).join(''); }
+function numEs(v) { const t = String(v || '').replace(/€|\s/g, ''); return t ? Number(t.replace(/\.(?=\d{3}(\D|$))/g, '').replace(',', '.')) : 0; }
+function eligeGasto(campo, ops, v) { return '<div class="seg seg3" data-elige="' + campo + '">' + ops.map(o => '<button type="button" data-v="' + esc(o[0]) + '" class="' + (o[0] === v ? 'on' : '') + '">' + esc(o[1]) + '</button>').join('') + '</div>'; }
+const APTS_GASTO = () => D.apartamentos.map(a => [a, nombreCorto(a)]).concat([['Los dos', 'Los dos']]);
+
+/* La ficha: nueva (foto, total, tienda, apartamento y qué es) o ya apuntada (lo que pide Hacienda, y lo anterior plegado) */
+function abrirGasto(id, recien) {
+  const g = id ? (GASTOS || []).find(x => x.id === id) : { id: nuevoIdGasto(), falta: [], apt: '', que: '', total: 0, proveedor: '', nif: '', num: '', iva: '', doc: '', fecha: '', notas: '', cuota: 0 };
+  if (!g) return;
+  const nuevo = !id, e = { apt: g.apt || (filtro === 'todos' ? '' : filtro), que: g.que, doc: g.doc, iva: g.iva };
+  let foto = null, cambiado = false, avisado = false, seguro = false;
+  const basicos = '<label class="campo">Cuánto has pagado (total)<input id="g-total" inputmode="decimal" autocomplete="off" placeholder="Ej.: 36,30" value="' + esc(g.total ? g.total.toFixed(2).replace('.', ',') : '') + '"></label>' +
+    '<label class="campo">Tienda o empresa<input id="g-prov" autocomplete="off" maxlength="80" list="g-provs" value="' + esc(g.proveedor) + '"></label>' +
+    '<datalist id="g-provs">' + Array.from(new Set((GASTOS || []).map(x => x.proveedor).filter(Boolean))).map(x => '<option value="' + esc(x) + '">').join('') + '</datalist>' +
+    '<div class="campo-t">¿Para qué apartamento?</div>' + eligeGasto('apt', APTS_GASTO(), e.apt) +
+    '<div class="campo-t">¿Qué es?</div>' + eligeGasto('que', TIPOS_GASTO.map(x => [x, x === 'Comisión' ? 'Comisión (Booking, Airbnb…)' : x]), e.que);
+  let h = '<h2>' + (nuevo ? '📷 Añadir un gasto' : esc(g.proveedor || 'Gasto') + (g.total ? ' · ' + eur(g.total) : '')) + '</h2>' +
+    '<div class="hint">' + (nuevo ? 'Primero la foto. Es lo único obligatorio: lo demás se puede completar luego.' : recien ? '✅ Guardado. Si tienes la factura a mano, copia estos datos. Si no, déjalo para luego.' : g.falta.length ? 'Falta ' + esc(g.falta.join(', ')) + '. Cópialo de la factura.' : 'Está completo.') + '</div>' +
+    '<div id="g-foto"></div><input type="file" id="g-cam" accept="image/*" capture="environment" hidden><input type="file" id="g-arch" accept="image/*,application/pdf" hidden>';
+  if (nuevo) h += basicos;
+  else h += '<div class="campo-t">¿Lleva el nombre y el DNI del titular?</div>' + eligeGasto('doc', [['Factura', '✅ Sí, es factura'], ['Tique', '🧻 No, es un tique']], e.doc) +
+    '<div class="hint" id="g-h-doc"></div>' +
+    '<label class="campo">Fecha de la factura<input type="date" id="g-fecha" max="' + esc(D.hoy) + '" value="' + esc(g.fecha || g.apuntado || D.hoy) + '"></label>' +
+    (g.fecha ? '' : '<div class="hint">Mira que sea la fecha que pone en la factura.</div>') +
+    '<div id="g-fac"><div class="campo-t">IVA</div>' + eligeGasto('iva', [['21', '21 %'], ['10', '10 %'], ['4', '4 %'], ['0', 'Sin IVA'], ['varios', 'Varios']], e.iva) +
+    '<label class="campo" id="g-l-cuota">Cuánto es de IVA (lo pone la factura)<input id="g-cuota" inputmode="decimal" autocomplete="off" placeholder="Ej.: 4,85" value="' + esc(g.iva === 'varios' && g.cuota ? g.cuota.toFixed(2).replace('.', ',') : '') + '"></label>' +
+    '<div class="hint" id="g-h-iva"></div>' +
+    '<div id="g-ids"><label class="campo">NIF o CIF de la tienda<input id="g-nif" autocomplete="off" autocapitalize="characters" maxlength="20" placeholder="Ej.: B12345678" value="' + esc(g.nif) + '"></label>' +
+    '<label class="campo">Nº de factura<input id="g-num" autocomplete="off" maxlength="40" placeholder="Como pone en el papel" value="' + esc(g.num) + '"></label></div></div>' +
+    '<label class="campo">Nota (si quieres)<input id="g-notas" autocomplete="off" maxlength="300" placeholder="Ej.: grifo de la cocina" value="' + esc(g.notas) + '"></label>' +
+    '<details class="pliegue" style="margin-top:14px"' + (g.total && g.proveedor && g.que ? '' : ' open') + '><summary><span class="pl-t">Total, tienda y qué es</span><span class="pl-v" aria-hidden="true"></span></summary>' + basicos + '</details>';
+  h += '<div class="msg" id="g-msg"></div><div class="acciones"><button class="btn" id="g-luego">' + (nuevo ? 'Cancelar' : 'Luego') + '</button><button class="btn prim" id="g-guardar">Guardar</button></div>' +
+    (nuevo ? '' : '<button class="btn peligro g-borrar" id="g-borrar">🗑️ Borrar este gasto</button>');
+  abrirHoja(h);
+  const err = x => { $('#g-msg').innerHTML = '<div class="aviso mal">' + esc(msgError(x)) + '</div>'; $('#g-msg').scrollIntoView({ block: 'center' }); };
+  const val = q => { const x = $(q); return x ? x.value.trim() : ''; };
+  const pintarFoto = () => {
+    const c = $('#g-foto'), hay = foto || g.foto;
+    c.innerHTML = hay
+      ? '<div class="g-foto">' + (foto && foto.mime !== 'application/pdf' ? '<img alt="" src="data:' + foto.mime + ';base64,' + foto.b64 + '">' : '<span class="g-doc">' + (foto ? '📄' : '🧾') + '</span>') +
+        '<div><b>✅ ' + (foto ? (foto.mime === 'application/pdf' ? 'PDF elegido' : 'Foto hecha') : 'La factura está guardada') + '</b><div class="enlaces">' + (foto ? '' : '<button type="button" class="btn" id="g-ver">👁️ Verla</button>') + '<button type="button" class="btn" id="g-otra">Cambiarla</button></div></div></div>'
+      : '<div class="g-elige"><button type="button" class="btn prim" id="g-b-cam">📷 Hacer la foto</button><button type="button" class="btn" id="g-b-arch">🖼️ Elegir una foto o un PDF</button></div>';
+    if ($('#g-b-cam')) { $('#g-b-cam').onclick = () => $('#g-cam').click(); $('#g-b-arch').onclick = () => $('#g-arch').click(); }
+    if ($('#g-otra')) $('#g-otra').onclick = () => { c.innerHTML = '<div class="g-elige"><button type="button" class="btn prim" id="g-b-cam">📷 Hacer la foto</button><button type="button" class="btn" id="g-b-arch">🖼️ Elegir una foto o un PDF</button></div>'; $('#g-b-cam').onclick = () => $('#g-cam').click(); $('#g-b-arch').onclick = () => $('#g-arch').click(); };
+    if ($('#g-ver')) $('#g-ver').onclick = () => verFotoGasto(g);
+  };
+  const elegido = async ev => {
+    const f = ev.target.files && ev.target.files[0]; ev.target.value = '';
+    if (!f) return;
+    $('#g-msg').innerHTML = '';
+    try { foto = await prepararArchivo(f); cambiado = true; if ($('#g-foto')) pintarFoto(); } catch (x) { if ($('#g-msg')) err(x); }
+  };
+  $('#g-cam').onchange = elegido; $('#g-arch').onchange = elegido;
+  pintarFoto();
+  const ver = () => {
+    if (nuevo) return;
+    const fac = e.doc !== 'Tique', total = numEs(val('#g-total')), com = e.que === 'Comisión' && e.iva === '0';
+    $('#g-fac').hidden = !fac; $('#g-l-cuota').hidden = e.iva !== 'varios'; $('#g-ids').hidden = e.iva === '0' && !com;
+    $('#g-h-doc').textContent = e.doc === 'Tique' ? 'Con un tique no se puede descontar el IVA. Si estás a tiempo, pide la factura en la tienda.' : '';
+    $('#g-h-iva').textContent = com ? 'Comisión sin IVA de una empresa de otro país: la app la apunta como pide Hacienda. No se paga ni se descuenta nada.'
+      : e.iva === 'varios' ? 'Si la factura mezcla varios tipos de IVA, copia el total de IVA.'
+      : ['21', '10', '4'].indexOf(e.iva) >= 0 && total > 0 ? 'De ' + eur(total) + ', son ' + eur(total - Math.round(total / (1 + Number(e.iva) / 100) * 100) / 100) + ' de IVA.' : '';
+  };
+  document.querySelectorAll('#hoja [data-elige]').forEach(s => s.querySelectorAll('button').forEach(b => { b.onclick = () => {
+    const k = s.dataset.elige; e[k] = e[k] === b.dataset.v ? '' : b.dataset.v; cambiado = true;
+    s.querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.v === e[k])); ver();
+  }; }));
+  document.querySelectorAll('#hoja input:not([type=file])').forEach(i => { i.addEventListener('input', () => { cambiado = true; ver(); }); });
+  // Una tienda que ya salió antes: se pone sola su NIF
+  const conocida = () => { const p = sinAcentos(val('#g-prov')).trim(); return p ? (GASTOS || []).find(x => x.nif && x.id !== g.id && sinAcentos(x.proveedor).trim() === p) : null; };
+  $('#g-prov').addEventListener('change', () => { const c = conocida(); if (c && $('#g-nif') && !val('#g-nif')) $('#g-nif').value = c.nif; });
+  if (!nuevo && !g.nif) { const c = conocida(); if (c) $('#g-nif').value = c.nif; }
+  ver();
+  $('#g-guardar').onclick = async () => {
+    if (nuevo && !foto) { err(new Error('Falta la foto de la factura.')); return; }
+    const total = numEs(val('#g-total')), cuota = numEs(val('#g-cuota'));
+    if (isNaN(total)) { err(new Error('El total no parece válido. Escríbelo así: 36,30')); return; }
+    if (isNaN(cuota)) { err(new Error('El IVA no parece válido. Escríbelo así: 4,85')); return; }
+    const d = { id: g.id, nuevo, total, proveedor: val('#g-prov'), apt: e.apt, que: e.que };
+    if (nuevo) { const c = conocida(); if (c) d.nif = c.nif; }
+    else Object.assign(d, { doc: e.doc, iva: e.doc === 'Tique' ? '' : e.iva, cuota, fecha: val('#g-fecha'), nif: val('#g-nif'), num: val('#g-num'), notas: val('#g-notas') });
+    if (foto) { d.archivo = foto.b64; d.mime = foto.mime; }
+    const b = $('#g-guardar'); b.disabled = true; b.textContent = foto ? 'Guardando la foto…' : 'Guardando…'; $('#g-msg').innerHTML = '';
+    try {
+      const j = await api('gasto', { g: d });
+      ponerGastos(j.gastos); if (foto) delete FOTOS_GASTO[g.id];
+      cambiado = false; render();
+      if (nuevo) { toast('Gasto guardado'); abrirGasto(g.id, true); return; }
+      cerrarHoja(); toast((j.falta || []).length ? 'Guardado. Falta ' + j.falta[0] : '✅ Gasto completo');
+    } catch (x) { if (!$('#g-guardar')) return; err(x); b.disabled = false; b.textContent = 'Guardar'; }
+  };
+  guardaHoja = () => {
+    if (!cambiado || avisado) return true;
+    avisado = true; $('#g-msg').innerHTML = '<div class="aviso">No has guardado los cambios. Toca otra vez para salir sin guardarlos.</div>'; $('#g-msg').scrollIntoView({ block: 'center' });
+    return false;
+  };
+  $('#g-luego').onclick = () => cerrarHojaUsuario();
+  if ($('#g-borrar')) $('#g-borrar').onclick = async () => {
+    const b = $('#g-borrar');
+    if (!seguro) { seguro = true; b.textContent = '🗑️ ¿Seguro? Toca otra vez para borrarlo'; return; }
+    b.disabled = true; b.textContent = 'Borrando…';
+    try { ponerGastos((await api('gastoBorrar', { id: g.id })).gastos); render(); cerrarHoja(); toast('Gasto borrado'); }
+    catch (x) { err(x); b.disabled = false; seguro = false; b.textContent = '🗑️ Borrar este gasto'; }
+  };
+}
+/* La foto se ve encima de la ficha, para poder copiar los datos sin perder lo escrito. El PDF se abre con el visor del móvil. */
+async function verFotoGasto(g) {
+  const b = $('#g-ver'); if (b) { b.disabled = true; b.textContent = 'Abriendo…'; }
+  try {
+    const f = FOTOS_GASTO[g.id] || (FOTOS_GASTO[g.id] = await api('gastoArchivo', { id: g.id }));
+    if (f.mime === 'application/pdf') {
+      const bin = atob(f.archivo), bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new File([bytes], f.nombre || 'Gasto.pdf', { type: f.mime })); a.download = f.nombre || 'Gasto.pdf';
+      document.body.appendChild(a); a.click(); a.remove(); toast('PDF descargado: ábrelo desde el aviso del móvil');
+    } else if ($('#g-foto')) {
+      $('#g-foto').innerHTML = '<div class="g-grande"><img alt="Foto de la factura" src="data:' + esc(f.mime) + ';base64,' + esc(f.archivo) + '"></div><div class="hint">Toca la foto para verla más grande. Los datos se copian aquí debajo.</div>';
+      $('#g-foto .g-grande').onclick = x => x.currentTarget.classList.toggle('zoom');
+    }
+  } catch (e) { toast(msgError(e)); }
+  if (b) { b.disabled = false; b.textContent = '👁️ Verla'; }
 }
 
 function ayudaImporte(r) {
@@ -1293,6 +1483,9 @@ const TIPOS_REG = {
   nota: ['📝', 'Escribió una nota'],
   nota_borrada: ['📝', 'Borró una nota'],
   factura: ['🧾', 'Hizo una factura'],
+  gasto: ['🛒', 'Apuntó un gasto'],
+  gasto_cambiado: ['🛒', 'Completó o cambió un gasto'],
+  gasto_borrado: ['🛒', 'Borró un gasto'],
   factura_enviada: ['🧾', 'Marcó una factura como enviada'],
   factura_no_enviada: ['🧾', 'Desmarcó una factura como enviada'],
   clave_facturas: ['🚫', 'Intento de pasar datos de facturas sin la clave'],
@@ -1582,7 +1775,7 @@ const TEMAS = [
     { t: 'Lo que la app hace sola', x: '<ul class="tuto-lista"><li>Pone el <b>número</b> de cada factura, seguido y sin saltos.</li><li><b>Calcula el IVA</b>: no tienes que hacer cuentas.</li><li>Hace el <b>PDF</b>.</li><li>La <b>apunta en el libro de facturas</b> y la guarda. No tienes que guardar papeles.</li><li>Te <b>recuerda</b> en el email de la mañana las que faltan.</li></ul>' },
     { t: '¿Cuándo hay que hacerla?', x: 'Cuando termina una estancia (el día que se van), aparece sola en la pestaña <b>Facturas</b>, en «<b>Por hacer</b>».<br>Las fechas cerradas a mano, las <b>reservas externas</b> (conocidos, familia…) y las reservas canceladas <b>no salen</b>: no llevan factura.',
       d: dDemo(dTabs('Facturas', 'Facturas')) },
-    { t: 'La pestaña Facturas', x: 'Tiene tres grupos:<br><b>Por hacer</b>: falta hacer la factura.<br><b>Por enviar</b>: está hecha pero falta mandarla al huésped.<br><b>Enviadas</b>: ya está todo.<br>Arriba sale el IVA del trimestre: es solo para que lo sepas, no tienes que hacer nada con él.',
+    { t: 'La pestaña Facturas', x: 'Arriba elige «<b>🧾 A huéspedes</b>» (lo que compras tú va en «🛒 Gastos», que tiene su propio tema). Tiene tres grupos:<br><b>Por hacer</b>: falta hacer la factura.<br><b>Por enviar</b>: está hecha pero falta mandarla al huésped.<br><b>Enviadas</b>: ya está todo.<br>Arriba sale el IVA del trimestre: es solo para que lo sepas, no tienes que hacer nada con él.',
       d: dDemo(dAviso(false, 'IVA de este trimestre (octubre–diciembre)', '46,36 € de IVA en 2 facturas (510,00 € cobrados)') + dGrupo('<span class="tuto-foco">Por hacer</span>') +
         dCard({ p: 'Airbnb', tag: 'Por hacer', tagN: true, quien: 'María García · 255,00 €' }) + dGrupo('Enviadas') + dCard({ p: 'Vrbo', pill: 'Vrbo', apt: 'Patio Toledano', tag: 'Enviada', f: 'lun 30 nov → jue 3 dic', n: '3 noches', quien: 'John Smith · NV2026-0001 · 255,00 €' })) },
     { t: 'Paso 1: el importe', x: 'Toca la estancia que está «Por hacer». Arriba pone el <b>importe que pagó el huésped, con el IVA incluido</b>.<br>Muchas veces <b>ya viene puesto</b>, porque Airbnb, Vrbo y Smartbox lo mandan por correo (o porque lo apuntaste antes). Solo revisa que está bien.',
@@ -1602,10 +1795,26 @@ const TEMAS = [
       d: dDemo(fichaHecha('marca')) },
     { t: 'Si te equivocaste o devuelves dinero', x: 'Toca <b>✏️ Corregir o anular esta factura</b>. Elige el motivo y pon el <b>total correcto</b> (si se devuelve todo, pon 0).<br>La app hace una «<b>factura rectificativa</b>» (empieza por NVR) que se manda al huésped igual que la otra.<br>Así se hace bien: <b>nunca se borra</b> una factura.',
       d: dDemo(dFicha('<h2>🧾 Factura NV2026-0001</h2><div class="menu-lista">' + dBtn('✏️ Corregir o anular esta factura', false, true) + '</div>')) },
-    { t: 'Lo que todavía tenemos que definir', x: 'Presentar el IVA a Hacienda (el <b>modelo 303</b>, cada tres meses; el primero, en enero de 2027) y apuntar las facturas de las comisiones de Booking, Airbnb y los demás, <b>todavía lo tenemos que definir</b> ' + QUIEN_AYUDA + ' y tú.<br><b>Hay tiempo de sobra.</b> De momento, tú solo haz y envía las facturas.',
+    { t: 'Lo que todavía tenemos que definir', x: 'Presentar el IVA a Hacienda (el <b>modelo 303</b>, cada tres meses; el primero, en enero de 2027), <b>todavía lo tenemos que definir</b> ' + QUIEN_AYUDA + ' y tú.<br><b>Hay tiempo de sobra.</b> De momento, tú haz y envía las facturas, y apunta los gastos.',
       d: dDemo('<div class="tuto-grande">🗓️</div><div class="tuto-centro">Modelo 303: <b>lo vemos más adelante</b></div>') },
     { t: '¿Lo practicamos?', x: 'Puedes hacer una <b>factura de mentira</b>, entera, las veces que quieras.<br>No cuenta, no gasta número y <b>no se envía nada</b> a nadie.',
       practica: true },
+  ] },
+  { id: 'gastos', ico: '🛒', t: 'Apuntar los gastos', sub: 'Compras, arreglos, luz… con una foto', pasos: [
+    { t: '¿Para qué sirve?', x: 'El IVA de lo que compras <b>para los apartamentos</b> se descuenta del que hay que pagar a Hacienda. Y esos gastos también cuentan en la renta.<br>Para eso hay que guardar las <b>facturas</b>. Aquí se hace con una foto.',
+      d: dDemo('<div class="tuto-grande">🛒</div><div class="tuto-centro">Compras → foto → <b>guardado</b></div>') },
+    { t: 'En la tienda, pide factura', x: 'Un tique <b>no sirve</b> para descontar el IVA. Di: «<b>¿Me hace factura?</b>» y da tu <b>nombre, DNI y domicilio</b>.<br>Solo valen los gastos de los apartamentos, no los de casa.',
+      d: dDemo('<div class="tuto-grande">🧾</div><div class="tuto-centro">Factura con tu nombre y DNI: <b>sí</b><br>Tique: <b>no descuenta IVA</b></div>') },
+    { t: 'Paso 1: ve a Gastos', x: 'Toca la pestaña <b>Facturas</b> y, arriba, «<b>🛒 Gastos</b>». Luego toca «<b>📷 Añadir un gasto</b>».',
+      d: dDemo(dTabs('Facturas', 'Facturas') + '<div class="seg"><span class="segb">🧾 A huéspedes</span><span class="segb on tuto-foco">🛒 Gastos</span></div>' + '<div style="margin-top:10px;display:flex">' + dBtn('📷 Añadir un gasto', true, true) + '</div>') },
+    { t: 'Paso 2: la foto', x: 'Toca «<b>📷 Hacer la foto</b>». Pon la factura en una mesa, con luz, y que <b>se lea entera</b>.<br>Si te la han mandado por correo, usa «<b>Elegir una foto o un PDF</b>».<br>La foto es <b>lo único obligatorio</b>.',
+      d: dDemo(dFicha('<h2>📷 Añadir un gasto</h2><div class="g-elige">' + dBtn('📷 Hacer la foto', true, true) + dBtn('🖼️ Elegir una foto o un PDF') + '</div>')) },
+    { t: 'Paso 3: lo básico', x: 'Escribe cuánto has pagado y la tienda, y toca para qué apartamento y qué es. Luego, <b>Guardar</b>.<br>Si tienes prisa, guarda solo la foto.',
+      d: dDemo(dFicha(dCampo('Cuánto has pagado (total)', '36,30', true) + dCampo('Tienda o empresa', 'Ferretería') + '<div class="acciones">' + dBtn('Guardar', true) + '</div>')) },
+    { t: 'Paso 4: completar los datos', x: 'Copia de la factura la <b>fecha</b>, el <b>NIF de la tienda</b> (no el tuyo), el <b>nº de factura</b> y el <b>IVA</b>. Las cuentas las hace la app.<br>Si no puedes ahora, toca «<b>Luego</b>»: se queda en «<b>Faltan datos</b>» y lo completáis cuando queráis.',
+      d: dDemo(dFicha(dCampo('NIF o CIF de la tienda', 'B12345678', true) + dCampo('Nº de factura', 'F-1024') + '<div class="seg"><span class="segb on">21 %</span><span class="segb">10 %</span><span class="segb">4 %</span></div><div class="hint">De 36,30 €, son 6,30 € de IVA.</div>')) },
+    { t: 'Dónde queda guardado', x: 'La foto va al <b>Drive del negocio</b> y los datos al <b>libro de facturas</b>, en las pestañas <b>naranjas</b> (las de huéspedes son las verdes). No hay que hacer nada más.<br>Guarda también el papel.<br>Si te equivocas, toca el gasto y cámbialo o bórralo.',
+      d: dDemo(dGrupo('Faltan datos') + dCard({ p: 'Smartbox', pill: 'Gasto', apt: 'Ferretería', tag: 'Completar', tagN: true, f: '36,30 €', n: '2 dic', quien: 'falta el NIF', foco: true })) },
   ] },
   { id: 'dudas', ico: '🆘', t: 'Si algo no cuadra', sub: 'Antes de llamar, mira esto', pasos: [
     { t: 'Primero, toca ↻', x: 'Muchas veces es solo que la app aún no había mirado. Toca el botón de las <b>flechas en círculo</b> y espera unos segundos.',
@@ -1824,7 +2033,7 @@ document.addEventListener('click', e => {
   const t = e.target;
   if (t.closest('#tuto')) return;   // la ayuda tiene sus propios botones
   const ac = t.closest('[data-accion]');
-  if (ac) { if (ac.dataset.accion === 'recargar') cargar(); else if (ac.dataset.accion === 'calendarios') abrirCalendarios(); else if (ac.dataset.accion === 'tuto') abrirTutorial(ac.dataset.tema); else if (ac.dataset.accion === 'pasar') abrirPasar(); return; }
+  if (ac) { if (ac.dataset.accion === 'recargar') cargar(); else if (ac.dataset.accion === 'calendarios') abrirCalendarios(); else if (ac.dataset.accion === 'tuto') abrirTutorial(ac.dataset.tema); else if (ac.dataset.accion === 'pasar') abrirPasar(); else if (ac.dataset.accion === 'gasto-nuevo') abrirGasto(); else if (ac.dataset.accion === 'gastos-leer') verGastos('gastos'); return; }
   if (t.closest('.hoja') && !t.closest('[data-id]') && !t.closest('[data-factura]')) return;
   const tb = t.closest('.tabs button'); if (tb) { tab = tb.dataset.tab; render(); window.scrollTo(0, 0); return; }
   const ch = t.closest('[data-filtro]'); if (ch) { filtro = ch.dataset.filtro; render(); return; }
@@ -1833,6 +2042,8 @@ document.addEventListener('click', e => {
   const mb = t.closest('[data-mes]');
   if (mb) { const p = mes.split('-').map(Number); const d = new Date(Date.UTC(p[0], p[1] - 1 + Number(mb.dataset.mes), 1)); mes = d.toISOString().slice(0, 7); diaSel = null; render(); return; }
   const di = t.closest('[data-dia]'); if (di) { diaSel = di.dataset.dia; if (diaSel.slice(0, 7) !== mes) mes = diaSel.slice(0, 7); render(); return; }
+  const fs = t.closest('[data-facsub]'); if (fs) { verGastos(fs.dataset.facsub); return; }
+  const ga = t.closest('[data-gasto]'); if (ga) { abrirGasto(ga.dataset.gasto); return; }
   const fb = t.closest('[data-factura]'); if (fb) { pararDictado(); abrirFactura(fb.dataset.factura); return; }
   const tr = t.closest('[data-tarea]'); if (tr) { marcarTarea(tr); return; }
   const re = t.closest('[data-id]'); if (re) abrirReserva(re.dataset.id);

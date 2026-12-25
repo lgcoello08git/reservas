@@ -322,6 +322,24 @@ label.campo{display:block;margin:12px 0 0;font-size:14px;font-weight:600;color:v
 .segb.on{background:var(--ink);color:var(--bg);border-color:var(--ink)}
 html[data-letra="grande"] #vista,html[data-letra="grande"] #avisos,html[data-letra="grande"] #buscador,html[data-letra="grande"] .hoja>:not(.hoja-cab),html[data-letra="grande"] .tuto-cuerpo{zoom:1.15}
 html[data-letra="muygrande"] #vista,html[data-letra="muygrande"] #avisos,html[data-letra="muygrande"] #buscador,html[data-letra="muygrande"] .hoja>:not(.hoja-cab),html[data-letra="muygrande"] .tuto-cuerpo{zoom:1.3}
+/* v30: gastos */
+.sel-fac{margin:0 0 12px}
+.sel-fac button{font-size:16px}
+.btn-gasto{display:block;width:100%;margin:0 0 10px;padding:18px 12px;font-size:19px}
+.campo-t{margin:14px 0 0;font-size:14px;font-weight:600;color:var(--muted)}
+.seg3 button{flex:1 1 30%;padding:12px 4px}
+.g-elige{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.g-elige .btn{font-size:17px}
+.g-foto{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;margin-top:10px}
+.g-foto img{width:72px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--line);flex:none}
+.g-foto>div{flex:1;min-width:0}
+.g-foto .btn{padding:10px 8px;font-size:15px}
+.g-doc{font-size:44px;flex:none}
+.g-grande{margin-top:10px;max-height:56vh;overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.g-grande img{display:block;width:100%}
+.g-grande.zoom img{width:250%}
+.g-borrar{display:block;width:100%;margin-top:14px}
+.card[disabled]{opacity:.8;cursor:default}
 </style>
 </head>
 <body>
@@ -351,6 +369,6 @@ html[data-letra="muygrande"] #vista,html[data-letra="muygrande"] #avisos,html[da
 <div class="velo" id="velo" hidden><div class="hoja" id="hoja" role="dialog" aria-modal="true"></div></div>
 <div class="toast" id="toast"></div>
 
-<script src="app.js?v=29"></script>
+<script src="app.js?v=30"></script>
 </body>
 </html>
